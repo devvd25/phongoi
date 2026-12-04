@@ -16,5 +16,8 @@ def test_alembic_upgrades_an_empty_database(tmp_path):
 
     command.upgrade(cfg, "head")
 
-    tables = set(inspect(create_engine(f"sqlite:///{database.as_posix()}")).get_table_names())
+    insp = inspect(create_engine(f"sqlite:///{database.as_posix()}"))
+    tables = set(insp.get_table_names())
     assert {"alembic_version", "users", "listings", "crawl_sources", "app_settings"} <= tables
+    listing_cols = {c["name"] for c in insp.get_columns("listings")}
+    assert {"contact_phone", "contact_name", "has_zalo", "zalo_status", "zalo_url"} <= listing_cols

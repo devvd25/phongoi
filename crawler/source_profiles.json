@@ -34,10 +34,10 @@
   {
     "id": "guland",
     "name": "Guland · Phòng trọ Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "kind": "playwright",
+    "connector_type": "html_playwright",
     "integration_status": "legal_review",
-    "start_url": "https://guland.vn/cho-thue-phong-tro-da-nang"
+    "start_url": "https://guland.vn/cho-thue-bat-dong-san-da-nang"
   },
   {
     "id": "chothuenha",
@@ -74,8 +74,8 @@
   {
     "id": "soinha",
     "name": "SoiNhà · Phòng trọ Đà Nẵng",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
+    "kind": "scrapy",
+    "connector_type": "html_static",
     "integration_status": "partner_required",
     "start_url": "https://soinha.vn/phong-tro/da-nang"
   },
@@ -106,10 +106,10 @@
   {
     "id": "nhatot",
     "name": "Nhà Tốt Đà Nẵng",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
-    "integration_status": "partner_required",
-    "start_url": "https://www.nhatot.com/thue-phong-tro-da-nang"
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
+    "integration_status": "ready",
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&cg=1050&limit=20&st=u,h"
   },
   {
     "id": "phongtro123",
@@ -128,36 +128,12 @@
     "start_url": "https://mogi.vn/da-nang/thue-phong-tro-nha-tro"
   },
   {
-    "id": "batdongsan",
-    "name": "Batdongsan.com.vn Đà Nẵng",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
-    "integration_status": "partner_required",
-    "start_url": "https://batdongsan.com.vn/cho-thue-nha-tro-phong-tro-da-nang"
-  },
-  {
     "id": "muaban",
     "name": "Muaban.net Đà Nẵng",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
-    "integration_status": "legal_review",
+    "kind": "manual",
+    "connector_type": "nextjs_data",
+    "integration_status": "ready",
     "start_url": "https://muaban.net/bat-dong-san/cho-thue-nha-tro-phong-tro-da-nang"
-  },
-  {
-    "id": "homedy",
-    "name": "Homedy Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
-    "integration_status": "legal_review",
-    "start_url": "https://homedy.com/cho-thue-nha-tro-phong-tro-da-nang"
-  },
-  {
-    "id": "meeyland",
-    "name": "Meeyland Đà Nẵng",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
-    "integration_status": "partner_required",
-    "start_url": "https://meeyland.com/cho-thue-phong-tro-da-nang"
   },
   {
     "id": "phongtro-vn",
@@ -178,17 +154,17 @@
   {
     "id": "tromoi",
     "name": "Trọ Mới",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
-    "integration_status": "partner_required",
-    "start_url": "https://tromoi.com/phong-tro/da-nang"
+    "kind": "scrapy",
+    "connector_type": "html_static",
+    "integration_status": "ready",
+    "start_url": "https://tromoi.com/phong-tro-tai-da-nang"
   },
   {
     "id": "mairent",
     "name": "Mairent Đà Nẵng",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
-    "integration_status": "partner_required",
+    "kind": "scrapy",
+    "connector_type": "html_static",
+    "integration_status": "ready",
     "start_url": "https://mairent.vn/en/homes/da-nang/apartments"
   },
   {
@@ -213,7 +189,7 @@
     "kind": "scrapy",
     "connector_type": "html_static",
     "integration_status": "legal_review",
-    "start_url": "https://alonhadat.com.vn/nha-dat/cho-thue/nha-tro-phong-tro/3/da-nang.html"
+    "start_url": "https://alonhadat.com.vn/cho-thue-nha-dat/da-nang"
   },
   {
     "id": "cafeland",
@@ -237,7 +213,7 @@
     "kind": "playwright",
     "connector_type": "html_playwright",
     "integration_status": "partner_required",
-    "start_url": "https://properly.vn/en"
+    "start_url": "https://properly.vn/en/properly/rent/da-nang"
   },
   {
     "id": "livingdanang",
@@ -248,20 +224,12 @@
     "start_url": "https://livingdanang.com/"
   },
   {
-    "id": "fidovn",
-    "name": "FidoVN Đà Nẵng",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
-    "integration_status": "partner_required",
-    "start_url": "https://fidovn.com/bat-dong-san"
-  },
-  {
     "id": "staybook",
     "name": "Staybook Đà Nẵng",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
-    "integration_status": "partner_required",
-    "start_url": "https://staybook.vn/"
+    "kind": "scrapy",
+    "connector_type": "html_static",
+    "integration_status": "ready",
+    "start_url": "https://staybook.vn/cho-thue/da-nang"
   },
   {
     "id": "revoland",
@@ -277,7 +245,7 @@
     "kind": "scrapy",
     "connector_type": "html_static",
     "integration_status": "legal_review",
-    "start_url": "https://bdsnhapho.net/"
+    "start_url": "https://bdsnhapho.net/nha-dat-cho-thue"
   },
   {
     "id": "batdongsandanang",
@@ -314,9 +282,9 @@
   {
     "id": "danangdanang",
     "name": "Da Nang Da Nang Marketplace",
-    "kind": "playwright",
-    "connector_type": "html_playwright",
-    "integration_status": "partner_required",
+    "kind": "manual",
+    "connector_type": "trpc_json",
+    "integration_status": "ready",
     "start_url": "https://danangdanang.com/rent"
   },
   {
@@ -380,8 +348,8 @@
     "name": "Telegram · Kênh đã thêm bot",
     "kind": "manual",
     "connector_type": "community_api",
-    "integration_status": "partner_required",
-    "start_url": "https://core.telegram.org/bots/api"
+    "integration_status": "ready",
+    "start_url": "https://t.me/s/danangrentals"
   },
   {
     "id": "green-residence",
@@ -392,124 +360,156 @@
     "start_url": "https://greenresidence.vn/long-stay/"
   },
   {
-    "id": "kenhbds",
-    "name": "Kênh Bất Động Sản · Phòng trọ Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-hai-chau",
+    "name": "Chợ Tốt API · Phòng trọ Hải Châu",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://kenhbds.com/cho-thue-phong-tro-da-nang"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301703&cg=1050&limit=20&st=u,h"
   },
   {
-    "id": "nhadat-net",
-    "name": "Nhà Đất Net · Phòng trọ Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-thanh-khe",
+    "name": "Chợ Tốt API · Phòng trọ Thanh Khê",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://nhadat.net/cho-thue-phong-tro-nha-tro-da-nang/"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301702&cg=1050&limit=20&st=u,h"
   },
   {
-    "id": "nhatro247",
-    "name": "Nhà Trọ 247 · Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-lien-chieu",
+    "name": "Chợ Tốt API · Phòng trọ Liên Chiểu",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://nhatro247.com/thue-phong-tro-da-nang"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301701&cg=1050&limit=20&st=u,h"
   },
   {
-    "id": "chothuenhatro",
-    "name": "Cho Thuê Nhà Trọ VN · Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-son-tra",
+    "name": "Chợ Tốt API · Phòng trọ Sơn Trà",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://chothuenhatro.com/cho-thue-phong-tro-da-nang"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301704&cg=1050&limit=20&st=u,h"
   },
   {
-    "id": "thuenha-net",
-    "name": "Thuê Nhà Net · Phòng trọ Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-ngu-hanh-son",
+    "name": "Chợ Tốt API · Phòng trọ Ngũ Hành Sơn",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://thuenha.net/cho-thue-nha-tro-phong-tro-da-nang"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301705&cg=1050&limit=20&st=u,h"
   },
   {
-    "id": "sosanhnha",
-    "name": "So Sánh Nhà · Cho thuê phòng trọ Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-cam-le",
+    "name": "Chợ Tốt API · Phòng trọ Cẩm Lệ",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://sosanhnha.com/cho-thue-phong-tro-nha-tro-da-nang"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301706&cg=1050&limit=20&st=u,h"
   },
   {
-    "id": "dothi-net",
-    "name": "Đô Thị Net · Nhà trọ Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-can-ho",
+    "name": "Chợ Tốt API · Căn hộ chung cư Đà Nẵng",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://dothi.net/nha-dat-cho-thue-da-nang.html"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&cg=1010&limit=20&st=u,h"
   },
   {
-    "id": "bannhadanang",
-    "name": "Bán & Thuê Nhà Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-nha-o",
+    "name": "Chợ Tốt API · Nhà cho thuê Đà Nẵng",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://bannhadanang.net/cho-thue-nha-tro-phong-tro-da-nang"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&cg=1020&limit=20&st=u,h"
   },
   {
-    "id": "ibatdongsan",
-    "name": "iBất Động Sản · Phòng trọ Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-van-phong",
+    "name": "Chợ Tốt API · Phòng & Mặt bằng Đà Nẵng",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://i-batdongsan.com/cho-thue-phong-tro-nha-tro-da-nang/"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&cg=1030&limit=20&st=u,h"
   },
   {
-    "id": "nhadatdanang-info",
-    "name": "Nhà Đất Đà Nẵng Info",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-canho-haichau",
+    "name": "Chợ Tốt API · Căn hộ Hải Châu",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://nhadatdanang.info/cho-thue-phong-tro-nha-tro-da-nang"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301703&cg=1010&limit=20&st=u,h"
   },
   {
-    "id": "danangland",
-    "name": "Đà Nẵng Land · Thuê trọ & Căn hộ",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-canho-sontra",
+    "name": "Chợ Tốt API · Căn hộ Sơn Trà",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://danangland.org/cho-thue-phong-tro-da-nang"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301704&cg=1010&limit=20&st=u,h"
   },
   {
-    "id": "batdongsan321",
-    "name": "Bất Động Sản 321 · Phòng trọ Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-canho-nhs",
+    "name": "Chợ Tốt API · Căn hộ Ngũ Hành Sơn",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://batdongsan321.com/cho-thue-phong-tro-da-nang"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301705&cg=1010&limit=20&st=u,h"
   },
   {
-    "id": "landviet",
-    "name": "Land Việt · Thuê trọ Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-canho-lienchieu",
+    "name": "Chợ Tốt API · Căn hộ Liên Chiểu",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://landviet.com.vn/"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301701&cg=1010&limit=20&st=u,h"
   },
   {
-    "id": "phongtot",
-    "name": "Phòng Tốt Đà Nẵng",
-    "kind": "scrapy",
-    "connector_type": "html_static",
+    "id": "chotot-canho-thanhkhe",
+    "name": "Chợ Tốt API · Căn hộ Thanh Khê",
+    "kind": "manual",
+    "connector_type": "chotot_gateway",
     "integration_status": "ready",
-    "start_url": "https://phongtot.vn/"
+    "start_url": "https://gateway.chotot.com/v1/public/ad-listing?region_v2=3017&area_v2=301702&cg=1010&limit=20&st=u,h"
   },
   {
-    "id": "nhadatvietnam",
-    "name": "Nhà Đất Việt Nam · Đà Nẵng",
+    "id": "muaban-can-ho",
+    "name": "MuaBan.net · Căn hộ chung cư Đà Nẵng",
+    "kind": "manual",
+    "connector_type": "nextjs_data",
+    "integration_status": "ready",
+    "start_url": "https://muaban.net/bat-dong-san/cho-thue-can-ho-chung-cu-da-nang"
+  },
+  {
+    "id": "muaban-nha-dat",
+    "name": "MuaBan.net · Nhà đất cho thuê Đà Nẵng",
+    "kind": "manual",
+    "connector_type": "nextjs_data",
+    "integration_status": "ready",
+    "start_url": "https://muaban.net/bat-dong-san/cho-thue-nha-dat-da-nang"
+  },
+  {
+    "id": "bds123-can-ho",
+    "name": "BDS123 · Căn hộ cho thuê Đà Nẵng",
     "kind": "scrapy",
     "connector_type": "html_static",
     "integration_status": "ready",
-    "start_url": "https://nhadatvietnam.vn/cho-thue-phong-tro-da-nang"
+    "start_url": "https://bds123.vn/cho-thue-can-ho-chung-cu-da-nang.html"
+  },
+  {
+    "id": "bds123-nha",
+    "name": "BDS123 · Nhà nguyên căn Đà Nẵng",
+    "kind": "scrapy",
+    "connector_type": "html_static",
+    "integration_status": "ready",
+    "start_url": "https://bds123.vn/cho-thue-nha-da-nang.html"
+  },
+  {
+    "id": "tromoi-nha",
+    "name": "Trọ Mới · Nhà nguyên căn Đà Nẵng",
+    "kind": "scrapy",
+    "connector_type": "html_static",
+    "integration_status": "ready",
+    "start_url": "https://tromoi.com/nha-nguyen-can-tai-da-nang"
   },
   {
     "id": "fb-group-danang-01",
@@ -525,7 +525,7 @@
     "kind": "playwright",
     "connector_type": "html_playwright",
     "integration_status": "ready",
-    "start_url": "http://web.facebook.com/groups/trodanang/"
+    "start_url": "https://web.facebook.com/groups/trodanang/"
   },
   {
     "id": "fb-group-danang-03",
@@ -697,11 +697,11 @@
   },
   {
     "id": "fb-group-danang-24",
-    "name": "AI Bot · FB Phòng Trọ Đà Nẵng #24 (3806179476123128)",
+    "name": "AI Bot · FB Phòng Trọ SV Kiến Trúc - NN - Đông Á #24 (phongtrosvdanang)",
     "kind": "playwright",
     "connector_type": "html_playwright",
     "integration_status": "ready",
-    "start_url": "https://web.facebook.com/groups/3806179476123128/"
+    "start_url": "https://www.facebook.com/groups/phongtrosvdanang/"
   },
   {
     "id": "fb-group-danang-25",

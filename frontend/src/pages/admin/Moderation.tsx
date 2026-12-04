@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { ExternalLink } from "lucide-react";
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { DashboardLayout } from "../../components/Dashboard";
 import { RoomPhoto } from "../../components/ListingCard";
 import { Badge, Bar, Button, Card, Chip, Spinner, useToast } from "../../components/ui";
@@ -9,12 +10,25 @@ import { api } from "../../lib/api";
 import { timeAgo } from "../../lib/format";
 
 const TABS = [["queue", "Chờ xử lý"], ["ai", "AI cảnh báo"], ["reports", "Sinh viên báo cáo"], ["pending", "Tin mới chờ duyệt"], ["done", "Đã ẩn"]] as const;
+const TAB_KEYS: readonly string[] = TABS.map(([k]) => k);
 
 export default function AdminModeration() {
   const qc = useQueryClient();
   const toast = useToast();
-  const [tab, setTab] = useState<string>("queue");
-  const [selId, setSelId] = useState<number | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlTab = searchParams.get("tab") ?? "";
+  const urlListing = Number(searchParams.get("listing")) || null;
+  const [tab, setTabState] = useState<string>(TAB_KEYS.includes(urlTab) ? urlTab : "queue");
+  const [selId, setSelIdState] = useState<number | null>(urlListing);
+  const setTab = (k: string) => {
+    setTabState(k);
+    setSelIdState(null);
+    setSearchParams({ tab: k }, { replace: true });
+  };
+  const setSelId = (id: number | null) => {
+    setSelIdState(id);
+    setSearchParams(id ? { tab, listing: String(id) } : { tab }, { replace: true });
+  };
   const { data } = useQuery<any>({ queryKey: ["ad-mod", tab], queryFn: () => api(`/admin/moderation?tab=${tab}`) });
   const cur = selId ?? data?.items[0]?.id;
   const { data: d } = useQuery<any>({ queryKey: ["ad-mod-d", cur], queryFn: () => api(`/admin/moderation/${cur}`), enabled: !!cur });
@@ -26,7 +40,7 @@ export default function AdminModeration() {
   return (
     <DashboardLayout role="admin" title="Kiểm duyệt và báo cáo" sub={`${data?.counts.queue ?? "…"} tin đang chờ xử lý · ưu tiên theo điểm rủi ro`}>
       <div className="flex flex-wrap gap-2">
-        {TABS.map(([k, l]) => <Chip key={k} state={tab === k ? "selected" : "default"} onClick={() => (setTab(k), setSelId(null))}>{l}{data?.counts[k] != null ? ` · ${data.counts[k]}` : ""}</Chip>)}
+        {TABS.map(([k, l]) => <Chip key={k} state={tab === k ? "selected" : "default"} onClick={() => setTab(k)}>{l}{data?.counts[k] != null ? ` · ${data.counts[k]}` : ""}</Chip>)}
       </div>
       <div className="grid gap-6 xl:grid-cols-[1fr_400px]">
         <Card pad="p-3" className="min-w-0">

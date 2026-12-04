@@ -18,6 +18,7 @@ from .catalog import (
     find_street_and_district,
     norm,
 )
+from .contact_utils import extract_contact_info, is_phone_grounded_in_text, normalize_vn_phone
 from .llm import chat_json
 from .money import full_vnd, parse_number
 
@@ -35,6 +36,9 @@ class ExtractedListing(BaseModel):
     deposit_months: int | None = Field(None, ge=0, le=6)
     electricity_price: int | None = Field(None, ge=1000, le=10000)
     water_price: int | None = Field(None, ge=0, le=500_000)
+    contact_phone: str | None = None
+    contact_name: str | None = None
+    has_zalo: bool = False
     summary: list[str] = []
     missing: list[str] = []
     engine: str = "rule"
@@ -130,7 +134,9 @@ def extract_rule(text: str) -> ExtractedListing:
     if price and 300_000 <= price <= 30_000_000:
         data["price"] = price
     if m := re.search(r"(\d+(?:[.,]\d+)?)\s*(?:m2|m²|met vuong|m vuong)", n):
-        data["area"] = parse_number(m.group(1))
+        area_val = parse_number(m.group(1))
+        if 5 <= area_val <= 300:
+            data["area"] = area_val
 
     # Lấy tiêu đề sạch từ text (bỏ qua JSON, code, script)
     cleaned_title = None
@@ -196,7 +202,9 @@ def extract_rule(text: str) -> ExtractedListing:
         if 1 <= people <= 10:
             data["max_people"] = people
     if m := re.search(r"coc\s*(\d+)\s*thang", n):
-        data["deposit_months"] = int(m.group(1))
+        dep = int(m.group(1))
+        if 0 <= dep <= 6:
+            data["deposit_months"] = dep
     if m := re.search(r"dien\s*:?\s*(\d+(?:[.,]\d+)?)\s*(k|nghin|ngan)?\s*(\d)?", n):
         v = parse_number(m.group(1))
         if m.group(2):
@@ -207,7 +215,16 @@ def extract_rule(text: str) -> ExtractedListing:
         if 1000 <= v <= 10000:
             data["electricity_price"] = int(v)
     if m := re.search(r"nuoc\s*:?\s*(\d+(?:[.,]\d+)?)\s*(k|nghin|ngan)", n):
-        data["water_price"] = int(parse_number(m.group(1)) * 1000)
+        wp = int(parse_number(m.group(1)) * 1000)
+        if 0 <= wp <= 500_000:
+            data["water_price"] = wp
+
+    c_info = extract_contact_info(core_text)
+    if c_info["contact_phone"]:
+        data["contact_phone"] = c_info["contact_phone"]
+    if c_info["contact_name"]:
+        data["contact_name"] = c_info["contact_name"]
+    data["has_zalo"] = bool(c_info["has_zalo"])
 
     ex = ExtractedListing(**data)
     ex.summary = summarize(ex)
@@ -360,19 +377,34 @@ def build_enriched_ai_summary(listing, price_analysis: dict, nearby: list[dict],
     return list(dict.fromkeys(bullets))
 
 
+def _strip_phone_from_title(title: str) -> str:
+    cleaned = re.sub(r"(?:\+?84|0)(?:[\s.\-*_]*\d){8,10}", "", title or "")
+    cleaned = re.sub(r"\s*[-–|·,]\s*$", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _llm_prompt() -> str:
     return (
-        "Bạn là AI chuyên chuẩn hóa tin đăng bất động sản cho thuê tại Đà Nẵng (theo chuẩn Homigo). "
-        "Hãy dịch các từ viết tắt tiếng Việt đặc thù trong hội nhóm Facebook trước khi trích xuất: "
-        "ptr=phòng trọ, ml/đh=máy lạnh, nl/nn=nóng lạnh, vsr/wcr/khep kin=wc riêng, kcc=không chung chủ, gtd=giờ tự do, "
-        "hc=Hải Châu, tk=Thanh Khê, nhs=Ngũ Hành Sơn, st=Sơn Trà, lc=Liên Chiểu, cl=Cẩm Lệ. "
-        "Trích xuất thành JSON với các khóa: title (tiêu đề ngắn, tối đa 80 ký tự), "
+        "Bạn là AI chuyên phân tích và chuẩn hóa tin đăng bất động sản cho thuê (phòng trọ, ở ghép, studio, căn hộ mini) tại TP. Đà Nẵng.\n"
+        "Bước 1 - Giải nghĩa từ viết tắt hội nhóm Facebook/Web trước khi trích xuất: "
+        "ptr=phòng trọ, chdv/chmn=căn hộ mini, ktx=ký túc xá, ml/đh=máy lạnh, nl/nn=nóng lạnh, "
+        "vsr/wcr/khep kin=wc riêng, kcc=không chung chủ, gtd=giờ tự do, tl=tủ lạnh, mg=máy giặt, bc=ban công, "
+        "chữ điện=kWh, củ/tr=triệu (VD: 2tr5=2500000, 3k5=3500), "
+        "hc=Hải Châu, tk=Thanh Khê, nhs=Ngũ Hành Sơn, st=Sơn Trà, lc=Liên Chiểu, cl=Cẩm Lệ, hv=Hòa Vang.\n"
+        "Bước 2 - Trích xuất số điện thoại & người liên hệ: Nếu bài viết có số điện thoại (kể cả lách kiểm duyệt bằng chữ O thay số 0 như O9O5.123.456, "
+        "mã +84, chèn dấu chấm/sao/gạch hoặc viết bằng chữ tiếng Việt 'không chín...'), hãy chuẩn hóa về chuỗi chữ số thuần Việt Nam "
+        "(VD: '0905123456') vào contact_phone; lấy tên chủ trọ/người liên hệ vào contact_name (VD: 'Anh Tuấn', 'Chị Lan', 'Hoàng Nam'); "
+        "đặt has_zalo=true nếu bài có nhắc Zalo/zl/zalo.me.\n"
+        "Bước 3 - Xuất đúng 1 đối tượng JSON với các khóa: "
+        "title (tiêu đề ngắn gọn tối đa 80 ký tự, KHÔNG chèn số điện thoại vào trong title), "
         "price (VND/tháng, số nguyên), area (m²), district (một trong Whitelist: " + ", ".join(DISTRICTS) + "), "
-        "street, address, amenities (mảng khóa trong: " + ", ".join(AMENITY_LABEL) + "), "
+        "street, address (số nhà/kiệt/đường/phường ngắn gọn), "
+        "amenities (mảng khóa trong: " + ", ".join(AMENITY_LABEL) + "; câu phủ định như 'không thú cưng', 'chưa có máy lạnh' thì KHÔNG đưa vào), "
         "room_type (một trong: " + ", ".join(ROOM_TYPES) + "), max_people, deposit_months, "
-        "electricity_price (VND/kWh), water_price (VND/người/tháng). "
-        "Quy tắc chống ảo giác (Anti-Hallucination): Trường nào bài đăng không nhắc tới bắt buộc trả về null, tuyệt đối không tự suy diễn. "
-        "Không thêm số điện thoại hay tên người."
+        "electricity_price (VND/kWh; nếu bao điện nước để null), water_price (VND/người/tháng), "
+        "contact_phone (chuỗi 10-11 chữ số hoặc null), contact_name (chuỗi hoặc null), has_zalo (boolean hoặc null).\n"
+        "Quy tắc chống ảo giác (Anti-Hallucination): Trường nào bài đăng không nhắc tới bắt buộc trả về null "
+        "(nếu bài không có SĐT hoặc SĐT bị che '***'/'xxx' thì contact_phone bắt buộc là null), tuyệt đối không tự suy diễn hay tự bịa số điện thoại."
     )
 
 
@@ -391,8 +423,11 @@ SCHEMA = {
         "deposit_months": {"type": ["integer", "null"]},
         "electricity_price": {"type": ["integer", "null"]},
         "water_price": {"type": ["integer", "null"]},
+        "contact_phone": {"type": ["string", "null"]},
+        "contact_name": {"type": ["string", "null"]},
+        "has_zalo": {"type": ["boolean", "null"]},
     },
-    "required": ["title", "price", "area", "district", "amenities", "room_type"],
+    "required": ["title", "price", "area", "district", "amenities", "room_type", "contact_phone"],
 }
 
 
@@ -431,7 +466,31 @@ def extract(text: str) -> ExtractedListing:
     evidenced = [a for a in merged.amenities if any(len(w) >= 3 and w in n.split() for w in norm(AMENITY_LABEL[a]).split())]
     merged.amenities = [a for a in dict.fromkeys(rule.amenities + evidenced) if a in AMENITY_LABEL]
     merged.room_type = rule.room_type if rule.room_type != "phong_tro" else merged.room_type
-    merged.title = (merged.title or rule.title)[:90]
+    cleaned_t = _strip_phone_from_title(merged.title or rule.title)
+    merged.title = (cleaned_t or rule.title)[:90]
+
+    # Hậu kiểm thông tin liên hệ (LLM đề xuất -> contact_utils kiểm chứng bằng chứng chữ số/tên trong bài gốc)
+    llm_clean_phone, llm_phone_kind = normalize_vn_phone(merged.contact_phone)
+    verified_llm_phone = (
+        llm_clean_phone if (llm_clean_phone and is_phone_grounded_in_text(llm_clean_phone, text)) else None
+    )
+    merged.contact_phone = rule.contact_phone or verified_llm_phone
+
+    verified_llm_name = None
+    if merged.contact_name and 2 <= len(merged.contact_name.strip()) <= 50 and not re.search(r"\d", merged.contact_name):
+        honorifics = {"anh", "chi", "co", "chu", "bac", "mr", "ms", "mrs", "em"}
+        name_tokens = [w for w in norm(merged.contact_name).split() if len(w) >= 2 and w not in honorifics]
+        text_tokens = set(n.split())
+        if name_tokens and all(w in text_tokens for w in name_tokens):
+            verified_llm_name = re.sub(r"\s+", " ", merged.contact_name).strip()
+    merged.contact_name = rule.contact_name or verified_llm_name
+
+    has_zalo_evidence = bool(re.search(r"\b(?:zalo|zl)\b|zalo\.me/", n))
+    phone_kind = normalize_vn_phone(merged.contact_phone)[1] if merged.contact_phone else "none"
+    merged.has_zalo = bool(
+        merged.contact_phone and (rule.has_zalo or phone_kind == "mobile" or (merged.has_zalo and has_zalo_evidence))
+    )
+
     merged.engine = "llm"
     merged.summary = summarize(merged)
     merged.missing = [k for k in ("price", "area", "address") if getattr(merged, k) is None]

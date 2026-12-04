@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { Heart, ImageIcon, MapPin, Sparkles, Star } from "lucide-react";
+import { Heart, ImageIcon, MapPin, MessageCircle, Phone, Sparkles, Star } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, imageUrl } from "../lib/api";
@@ -101,6 +101,12 @@ export function ListingCard({ l, i = 0, onHover, active }: { l: L; i?: number; o
         {l.match != null && (
           <span className="absolute bottom-3 left-3 inline-flex items-center gap-1 rounded-full bg-violet px-2.5 py-1 text-[11px] font-semibold text-white">
             <Sparkles className="h-3 w-3" /> Phù hợp {l.match}%
+          </span>
+        )}
+        {(l.has_phone || l.has_zalo) && (
+          <span className="absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-full bg-[#0068FF]/95 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm">
+            {l.has_zalo ? <MessageCircle className="h-3 w-3" aria-hidden="true" /> : <Phone className="h-3 w-3" aria-hidden="true" />}
+            {l.has_phone && l.has_zalo ? "Có SĐT · Zalo" : l.has_zalo ? "Có Zalo" : "Có SĐT"}
           </span>
         )}
       </div>

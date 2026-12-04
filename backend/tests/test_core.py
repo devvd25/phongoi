@@ -87,8 +87,8 @@ def test_sample_fixture_ingest_dedupes_without_exposing_demo_source(client):
     db.close()
     try:
         res = client.post(f"/api/admin/sources/{source_id}/run", headers=at).json()["result"]
-        # 10 tin mẫu: có 1 tin thiếu giá bị loại, các tin trùng (với nhau hoặc với dữ liệu sẵn có) được gộp.
-        assert res["new"] >= 4 and res["dup"] >= 1 and res["new"] + res["dup"] + res["errors"] == 10
+        # 10 tin mẫu: có 1 tin thiếu giá được phân vào filtered, các tin trùng (với nhau hoặc với dữ liệu sẵn có) được gộp.
+        assert res["new"] >= 4 and res["dup"] >= 1 and res["filtered"] >= 1 and res["new"] + res["dup"] + res["filtered"] + res["errors"] == 10
     finally:
         db = SessionLocal()
         db.query(CrawlRun).filter_by(source_id=source_id).delete()

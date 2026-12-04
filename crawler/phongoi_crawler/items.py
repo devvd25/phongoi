@@ -8,3 +8,6 @@ class RawPostItem(scrapy.Item):
     images = scrapy.Field()
     posted_at = scrapy.Field()
     poster_account_age_days = scrapy.Field()
+    contact_phone = scrapy.Field()
+    contact_name = scrapy.Field()
+    zalo_url = scrapy.Field()

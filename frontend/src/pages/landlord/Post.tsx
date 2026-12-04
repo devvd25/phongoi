@@ -5,11 +5,11 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { DashboardLayout } from "../../components/Dashboard";
 import { useCatalog } from "../../components/FilterPanel";
 import { ListingCard, RoomPhoto } from "../../components/ListingCard";
-import { Button, Card, Chip, Field, Select, Spinner, TextArea, useToast } from "../../components/ui";
+import { Button, Card, Checkbox, Chip, Field, Select, Spinner, TextArea, useToast } from "../../components/ui";
 import { api } from "../../lib/api";
 import { shortVnd } from "../../lib/format";
 
-const EMPTY = { title: "", description: "", price: "", area: "", district: "Liên Chiểu", street: "", address: "", room_type: "phong_tro", max_people: "2", deposit_months: "1", electricity_price: "", water_price: "", amenities: [] as string[], images: [] as string[] };
+const EMPTY = { title: "", description: "", price: "", area: "", district: "Liên Chiểu", street: "", address: "", room_type: "phong_tro", max_people: "2", deposit_months: "1", electricity_price: "", water_price: "", contact_phone: "", has_zalo: true, amenities: [] as string[], images: [] as string[] };
 
 const str = (v: unknown) => (v == null ? "" : String(v));
 
@@ -32,7 +32,7 @@ export default function LandlordPost() {
     setF({
       title: r.title, description: r.description ?? "", price: str(r.price), area: str(r.area), district: r.district, street: r.street ?? "", address: r.address ?? "",
       room_type: r.room_type, max_people: str(r.max_people), deposit_months: str(r.deposit_months), electricity_price: str(r.electricity_price),
-      water_price: str(r.water_price), amenities: r.amenities ?? [], images: r.images ?? [],
+      water_price: str(r.water_price), contact_phone: r.contact_phone ?? "", has_zalo: r.has_zalo ?? true, amenities: r.amenities ?? [], images: r.images ?? [],
     });
   }, [room.data]);
   useEffect(() => {
@@ -72,7 +72,7 @@ export default function LandlordPost() {
   });
   const submit = useMutation({
     mutationFn: () => {
-      const body = { ...f, price: Number(f.price), area: Number(f.area) || null, max_people: Number(f.max_people) || null, deposit_months: Number(f.deposit_months), electricity_price: Number(f.electricity_price) || null, water_price: Number(f.water_price) || null, address: f.address || f.street || f.district, street: f.street || null };
+      const body = { ...f, price: Number(f.price), area: Number(f.area) || null, max_people: Number(f.max_people) || null, deposit_months: Number(f.deposit_months), electricity_price: Number(f.electricity_price) || null, water_price: Number(f.water_price) || null, address: f.address || f.street || f.district, street: f.street || null, contact_phone: f.contact_phone.trim() || null, has_zalo: f.has_zalo };
       return editId ? api(`/landlord/rooms/${editId}`, { method: "PATCH", body }) : api("/landlord/rooms", { body });
     },
     onSuccess: () => (toast(editId ? "Đã lưu thay đổi tin đăng" : "Đã gửi tin, Phòng Ơi sẽ duyệt trong vòng 2 giờ"), qc.invalidateQueries(), nav("/chu-tro/phong")),
@@ -90,6 +90,7 @@ export default function LandlordPost() {
     id: 0, title: f.title || "Tiêu đề tin của bạn", price: Number(f.price) || 0, area: Number(f.area) || null, district: f.district, short_address: f.street ? `${f.street}, ${f.district}` : f.district,
     image: f.images[0] ?? "/rooms/room-1.jpg", images: f.images, source_count: 1, match: null, price_tag: price.data?.verdict === "ok" ? "Giá tốt" : null,
     meta: [f.area && `${f.area} m²`, f.amenities.includes("gac_lung") && "Gác lửng"].filter(Boolean).join(" · "), risk_level: "low", quality_score: quality, posted_at: new Date().toISOString(),
+    has_phone: true, has_zalo: f.has_zalo,
   };
   const ok = f.title.length >= 5 && Number(f.price) >= 300_000 && (f.address || f.street);
   const title = editId ? "Sửa tin đăng" : "Đăng tin mới";
@@ -126,7 +127,9 @@ export default function LandlordPost() {
               <Field label="Tiền cọc (tháng)" inputMode="numeric" value={f.deposit_months} onChange={(e) => set({ deposit_months: e.target.value })} />
               <Field label="Giá điện (đồng/kWh)" inputMode="numeric" value={f.electricity_price} onChange={(e) => set({ electricity_price: e.target.value })} />
               <Field label="Giá nước (đồng/người)" inputMode="numeric" value={f.water_price} onChange={(e) => set({ water_price: e.target.value })} />
+              <Field label="Số điện thoại liên hệ" inputMode="tel" value={f.contact_phone} onChange={(e) => set({ contact_phone: e.target.value })} placeholder="Để trống sẽ dùng SĐT tài khoản chủ trọ" />
             </div>
+            <Checkbox checked={f.has_zalo} onChange={(v) => set({ has_zalo: v })}>Số điện thoại này có sử dụng Zalo (hiện nút Nhắn Zalo cho sinh viên)</Checkbox>
             <TextArea label="Mô tả" value={f.description} onChange={(e) => set({ description: e.target.value })} rows={4} />
           </Card>
           <Card className="space-y-4">

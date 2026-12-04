@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     # Cấu hình Facebook Group Bot 24/7 (tương thích cả Local lẫn Linux VPS Headless)
     fb_storage_state_path: str = "cookies/fb-auth.json"
     fb_proxy_url: str = ""
+    max_post_age_days: int = 30
+    hard_delete_age_days: int = 31
 
     # Email (quên mật khẩu). Chưa cấu hình SMTP thì môi trường phát triển hiển thị thẳng liên kết đặt lại.
     app_url: str = "http://localhost:5173"

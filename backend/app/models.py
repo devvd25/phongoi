@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base, utcnow
@@ -80,6 +80,11 @@ class Listing(Base):
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)  # active|pending|hidden|rented
     available_from: Mapped[date | None] = mapped_column(Date)
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    contact_phone: Mapped[str | None] = mapped_column(String(20), index=True)
+    contact_name: Mapped[str | None] = mapped_column(String(120))
+    has_zalo: Mapped[bool] = mapped_column(Boolean, default=False)
+    zalo_status: Mapped[str] = mapped_column(String(20), default="none")  # confirmed|probable|none
+    zalo_url: Mapped[str | None] = mapped_column(String(255))
     poster_account_age_days: Mapped[int | None] = mapped_column(Integer)
     source_count: Mapped[int] = mapped_column(Integer, default=1)
     risk_score: Mapped[int] = mapped_column(Integer, default=0)
@@ -228,6 +233,7 @@ class CrawlRun(Base):
     status: Mapped[str] = mapped_column(String(20), default="running")  # running | success | partial | error
     new_count: Mapped[int] = mapped_column(Integer, default=0)
     dup_count: Mapped[int] = mapped_column(Integer, default=0)
+    filtered_count: Mapped[int] = mapped_column(Integer, default=0)
     error_count: Mapped[int] = mapped_column(Integer, default=0)
     message: Mapped[str] = mapped_column(Text, default="")
 
@@ -272,3 +278,107 @@ class AppSetting(Base):
     __tablename__ = "app_settings"
     key: Mapped[str] = mapped_column(String(60), primary_key=True)
     value: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class ListingMediaBlob(Base):
+    """Lưu nhị phân ảnh phòng trọ (BYTEA) để giải quyết link CDN FB/web hết hạn."""
+
+    __tablename__ = "listing_media_blobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    listing_id: Mapped[int | None] = mapped_column(ForeignKey("listings.id", ondelete="CASCADE"), nullable=True, index=True)
+    source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    content_type: Mapped[str] = mapped_column(String(80), default="image/jpeg")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class CrawlRawSnapshot(Base):
+    """Kho lưu trữ snapshot HTML/JSON thô nén gzip phục vụ replay parser và kiểm chứng dữ liệu."""
+
+    __tablename__ = "crawl_raw_snapshots"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("crawl_runs.id", ondelete="SET NULL"), nullable=True, index=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("crawl_sources.id", ondelete="CASCADE"), index=True)
+    url: Mapped[str] = mapped_column(String(500))
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    raw_html_or_json: Mapped[bytes] = mapped_column(LargeBinary)
+    status_code: Mapped[int] = mapped_column(Integer, default=200)
+    captured_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class ListingPriceHistory(Base):
+    """Chuỗi thời gian biến động giá thuê theo từng phòng trọ qua các lượt quét."""
+
+    __tablename__ = "listing_price_history"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("listings.id", ondelete="CASCADE"), index=True)
+    price: Mapped[int] = mapped_column(Integer)
+    area: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class MLTrainingCorpus(Base):
+    """Kho dữ liệu huấn luyện ML/NLP gắn nhãn thực từ quá trình thu thập và kiểm duyệt."""
+
+    __tablename__ = "ml_training_corpus"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    listing_id: Mapped[int | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True, index=True)
+    text: Mapped[str] = mapped_column(Text)
+    label_intent: Mapped[str] = mapped_column(String(40), default="rental_offer", index=True)
+    extracted_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    confidence: Mapped[float] = mapped_column(Float, default=1.0)
+    source_type: Mapped[str] = mapped_column(String(40), default="crawl")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class FbAccountGroup(Base):
+    """Ánh xạ từng tài khoản Cookie Facebook với các Group đang quản lý / theo dõi."""
+
+    __tablename__ = "fb_account_groups"
+    __table_args__ = (UniqueConstraint("account_c_user", "group_id", name="uq_fb_account_group_pair"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_c_user: Mapped[str] = mapped_column(String(40), index=True)
+    group_id: Mapped[str] = mapped_column(String(64), index=True)
+    group_name: Mapped[str] = mapped_column(String(255), default="")
+    group_url: Mapped[str] = mapped_column(String(500), default="")
+    group_privacy: Mapped[str] = mapped_column(String(20), default="unknown")
+    is_rental_relevant: Mapped[bool] = mapped_column(Boolean, default=True)
+    origin_type: Mapped[str] = mapped_column(String(30), default="system_preset")
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("crawl_sources.id", ondelete="SET NULL"), nullable=True, index=True)
+    membership_status: Mapped[str] = mapped_column(String(30), default="joined")
+    posts_crawled_total: Mapped[int] = mapped_column(Integer, default=0)
+    posts_new_total: Mapped[int] = mapped_column(Integer, default=0)
+    posts_dup_id_total: Mapped[int] = mapped_column(Integer, default=0)
+    posts_dup_content_total: Mapped[int] = mapped_column(Integer, default=0)
+    posts_filtered_total: Mapped[int] = mapped_column(Integer, default=0)
+    last_post_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    last_new_post_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_crawled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    synced_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class FbCrawledPost(Base):
+    """Chỉ mục bài viết Facebook đã thu thập để tự động lọc trùng theo Post ID & Content Hash."""
+
+    __tablename__ = "fb_crawled_posts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fb_post_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    text_snippet: Mapped[str] = mapped_column(String(240), default="")
+    group_id: Mapped[str] = mapped_column(String(64), index=True, default="")
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("crawl_sources.id", ondelete="SET NULL"), nullable=True, index=True)
+    account_c_user: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    listing_id: Mapped[int | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True, index=True)
+    dedup_result: Mapped[str] = mapped_column(String(30), default="new", index=True)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    hit_count: Mapped[int] = mapped_column(Integer, default=1)
+

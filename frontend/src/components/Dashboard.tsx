@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { motion } from "framer-motion";
 import {
-  BarChart3, Cpu, Database, LayoutDashboard, List, LogOut, MoreHorizontal, Plus, ShieldCheck, Flag, Tags, User as UserIcon, Workflow,
+  BarChart3, Cpu, Database, HardDrive, LayoutDashboard, List, LogOut, Plus, ShieldCheck, Flag, Sparkles, Tags, User as UserIcon, Users, Workflow,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
@@ -21,15 +21,18 @@ const LANDLORD: Item[] = [
 ];
 const ADMIN: Item[] = [
   ["Tổng quan", "/admin", LayoutDashboard],
+  ["Live System (n8n)", "/admin/live-system", Cpu],
   ["Nguồn thu thập", "/admin/nguon", Database],
+  ["Group FB theo Cookie", "/admin/fb-groups", Users],
   ["Pipeline dữ liệu", "/admin/pipeline", Workflow],
   ["Kiểm duyệt tin", "/admin/kiem-duyet", ShieldCheck],
   ["Báo cáo vi phạm", "/admin/bao-cao", Flag],
-  ["Chi phí AI", "/admin/chi-phi-ai", Cpu],
+  ["Database của dự án", "/admin/database", HardDrive],
+  ["Quản Lý LLM", "/admin/llm", Sparkles],
   ["Danh mục", "/admin/danh-muc", Tags],
 ];
 const MOBILE_LANDLORD: Item[] = [["Tổng quan", "/chu-tro", LayoutDashboard], ["Phòng", "/chu-tro/phong", List], ["Đăng tin", "/chu-tro/dang-tin", Plus], ["Thống kê", "/chu-tro/thong-ke", BarChart3], ["Hồ sơ", "/chu-tro/ho-so", UserIcon]];
-const MOBILE_ADMIN: Item[] = [["Tổng quan", "/admin", LayoutDashboard], ["Nguồn", "/admin/nguon", Database], ["Kiểm duyệt", "/admin/kiem-duyet", ShieldCheck], ["Báo cáo", "/admin/bao-cao", Flag], ["Thêm", "/admin/chi-phi-ai", MoreHorizontal]];
+const MOBILE_ADMIN: Item[] = [["Tổng quan", "/admin", LayoutDashboard], ["Nguồn", "/admin/nguon", Database], ["Kiểm duyệt", "/admin/kiem-duyet", ShieldCheck], ["Báo cáo", "/admin/bao-cao", Flag], ["Database", "/admin/database", HardDrive]];
 
 export function DashboardLayout({ role, title, sub, right, children }: { role: "landlord" | "admin"; title: string; sub?: string; right?: ReactNode; children: ReactNode }) {
   const { user, logout } = useAuth();

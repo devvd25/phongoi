@@ -14,7 +14,7 @@ from .query_parser import SearchFilters, chips
 from .recommend import match
 from .risk import apply as apply_risk
 from .routes_public import filters_from_profile, user_out
-from .search import index_listing, run_search
+from .search import collect_progressive_cards, index_listing
 from .security import current_user, current_user_optional
 from .serializers import card
 
@@ -78,22 +78,21 @@ def put_needs(body: NeedsIn, user: User = Depends(current_user), db: Session = D
 # ---------- Recommendations ----------
 @router.get("/recommendations")
 def recommendations(
-    tab: Literal["match", "new", "cheap", "near"] = "match", user: User = Depends(current_user), db: Session = Depends(get_db)
+    tab: Literal["new", "match", "cheap", "near"] = "new", user: User = Depends(current_user), db: Session = Depends(get_db)
 ):
     p = db.get(NeedsProfile, user.id)
     f = filters_from_profile(p)
     f.sort = {"match": "match", "new": "newest", "cheap": "price_asc", "near": "distance"}[tab]
-    # Gợi ý nới ngân sách 10% để không bỏ sót phòng vừa vượt nhẹ.
+    # Gợi ý nới ngân sách 10% ở tầng đầu và tự động bù dần nếu hồ sơ quá hẹp.
     relaxed = f.model_copy(update={"budget_max": int(f.budget_max * 1.1) if f.budget_max else None})
     disliked = {fb.listing_id for fb in db.query(RecommendationFeedback).filter_by(user_id=user.id).all() if fb.listing_id}
-    res = run_search(db, relaxed, page_size=13)
-    items = [i for i in res["items"] if i["id"] not in disliked]
+    items, total = collect_progressive_cards(db, relaxed, limit=13, exclude_ids=disliked)
     top = items[0] if items else None
     return {
         "profile": needs_out(p, db),
-        "total": res["total"],
+        "total": total,
         "top_pick": top,
-        "items": items[1:9],
+        "items": items[1:13],
         "updated_at": utcnow().replace(hour=1, minute=0, second=0).isoformat() + "Z",
     }
 
@@ -165,9 +164,12 @@ def compare(ids: str = Query(..., description="Danh sách id, cách nhau bởi d
     p = db.get(NeedsProfile, user.id)
     f = filters_from_profile(p)
     school = db.get(School, f.school_id) if f.school_id else None
+    listings_by_id = (
+        {l.id: l for l in db.query(Listing).filter(Listing.id.in_(id_list)).all()} if id_list else {}
+    )
     cols = []
     for lid in id_list:
-        l = db.get(Listing, lid)
+        l = listings_by_id.get(lid)
         if not l:
             continue
         m = match(l, f, school, stats)

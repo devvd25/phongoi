@@ -38,8 +38,10 @@ class SearchFilters(BaseModel):
     room_types: list[str] = []
     max_people: int | None = Field(None, ge=1, le=10)
     keywords: str | None = None
+    has_phone: bool = False
+    has_zalo: bool = False
     hide_high_risk: bool = True
-    sort: Literal["match", "price_asc", "price_desc", "newest", "distance"] = "match"
+    sort: Literal["match", "price_asc", "price_desc", "newest", "distance"] = "newest"
 
     @field_validator("districts")
     @classmethod
@@ -119,6 +121,10 @@ def parse_rule(query: str, schools: list[School]) -> SearchFilters:
         data["keywords"] = "bao điện nước"
     elif "bien" in n.split():
         data["keywords"] = "biển"
+    if re.search(r"\b(?:co\s+zalo|nhan\s+zalo|zalo)\b", n):
+        data["has_zalo"] = True
+    if re.search(r"\b(?:co\s+sdt|co\s+so\s+dien\s+thoai|lien\s+he\s+ngay|goi\s+truc\s+tiep)\b", n):
+        data["has_phone"] = True
     return SearchFilters(**data)
 
 
@@ -169,6 +175,8 @@ def reconcile(llm: SearchFilters, rule: SearchFilters, query: str) -> SearchFilt
     if f.keywords and (len(f.keywords.split()) > 3 or norm(f.keywords) not in n):
         f.keywords = None
     f.keywords = rule.keywords or f.keywords
+    f.has_phone = bool(rule.has_phone or f.has_phone)
+    f.has_zalo = bool(rule.has_zalo or f.has_zalo)
     return f
 
 
@@ -213,6 +221,10 @@ def chips(f: SearchFilters, schools: list[School]) -> list[str]:
         out.append(f"Từ {round(f.area_min / 0.9):d} m²")
     if f.max_people:
         out.append(f"{f.max_people} người")
+    if f.has_zalo:
+        out.append("Có Zalo")
+    elif f.has_phone:
+        out.append("Có SĐT")
     if f.keywords:
         out.append(f"“{f.keywords}”")
     return out

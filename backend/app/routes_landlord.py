@@ -10,6 +10,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .catalog import AMENITY_KEYS, AMENITY_LABEL, DISTRICTS, ROOM_TYPES
+from .contact_utils import extract_contact_info
 from .db import get_db, utcnow
 from .extract import extract
 from .geo import approx_location
@@ -34,15 +35,38 @@ def _rooms(db: Session, user: User) -> list[Listing]:
     return db.query(Listing).filter(Listing.owner_id == user.id).order_by(Listing.title).all()
 
 
-def _sum_stats(db: Session, ids: list[int], start, end) -> dict:
+def _daily_stats_map(db: Session, ids: list[int], start, end) -> dict:
+    """Tổng hợp thống kê theo ngày cho toàn bộ khoảng [start, end) chỉ bằng 1 truy vấn."""
     if not ids:
-        return {"impressions": 0, "views": 0, "contacts": 0, "saves": 0}
-    r = (
-        db.query(func.sum(ListingStat.impressions), func.sum(ListingStat.views), func.sum(ListingStat.contacts), func.sum(ListingStat.saves))
+        return {}
+    rows = (
+        db.query(
+            ListingStat.day,
+            func.coalesce(func.sum(ListingStat.impressions), 0),
+            func.coalesce(func.sum(ListingStat.views), 0),
+            func.coalesce(func.sum(ListingStat.contacts), 0),
+            func.coalesce(func.sum(ListingStat.saves), 0),
+        )
         .filter(ListingStat.listing_id.in_(ids), ListingStat.day >= start, ListingStat.day < end)
-        .one()
+        .group_by(ListingStat.day)
+        .all()
     )
-    return {"impressions": r[0] or 0, "views": r[1] or 0, "contacts": r[2] or 0, "saves": r[3] or 0}
+    return {
+        d: {"impressions": int(imp or 0), "views": int(v or 0), "contacts": int(c or 0), "saves": int(sv or 0)}
+        for d, imp, v, c, sv in rows
+    }
+
+
+def _agg_stats_range(by_day: dict, start, end) -> dict:
+    totals = {"impressions": 0, "views": 0, "contacts": 0, "saves": 0}
+    cur = start
+    while cur < end:
+        st = by_day.get(cur)
+        if st:
+            for k in totals:
+                totals[k] += st[k]
+        cur += timedelta(days=1)
+    return totals
 
 
 def _pct(a: int, b: int) -> int:
@@ -64,13 +88,14 @@ def dashboard(user: User = Depends(landlord), db: Session = Depends(get_db)):
     rooms = _rooms(db, user)
     ids = [r.id for r in rooms]
     today = utcnow().date()
-    week = _sum_stats(db, ids, today - timedelta(days=6), today + timedelta(days=1))
-    prev = _sum_stats(db, ids, today - timedelta(days=13), today - timedelta(days=6))
+    by_day = _daily_stats_map(db, ids, today - timedelta(days=13), today + timedelta(days=1))
+    week = _agg_stats_range(by_day, today - timedelta(days=6), today + timedelta(days=1))
+    prev = _agg_stats_range(by_day, today - timedelta(days=13), today - timedelta(days=6))
     stats = district_stats(db)
     series = []
     for i in range(6, -1, -1):
         d = today - timedelta(days=i)
-        s = _sum_stats(db, ids, d, d + timedelta(days=1))
+        s = by_day.get(d, {"views": 0})
         series.append({"label": WEEKDAY[d.weekday()], "views": s["views"]})
     suggestions = []
     for r in rooms:
@@ -130,6 +155,8 @@ class RoomIn(BaseModel):
     electricity_price: int | None = None
     water_price: int | None = None
     images: list[str] = []
+    contact_phone: str | None = Field(None, max_length=30)
+    has_zalo: bool | None = None
 
 
 @router.post("/rooms")
@@ -137,13 +164,24 @@ def create_room(body: RoomIn, user: User = Depends(landlord), db: Session = Depe
     if body.district not in DISTRICTS:
         raise HTTPException(422, "Khu vực không hợp lệ")
     lat, lng = approx_location(body.district, body.address)
+    contact = extract_contact_info(
+        f"{body.title}. {body.description}",
+        explicit_phone=body.contact_phone or user.phone,
+        explicit_name=user.full_name,
+        explicit_has_zalo=body.has_zalo,
+    )
     l = Listing(
-        **body.model_dump(exclude={"amenities", "room_type"}),
+        **body.model_dump(exclude={"amenities", "room_type", "contact_phone", "has_zalo"}),
         amenities=[a for a in body.amenities if a in AMENITY_KEYS],
         room_type=body.room_type if body.room_type in ROOM_TYPES else "phong_tro",
         lat=lat,
         lng=lng,
         owner_id=user.id,
+        contact_phone=contact["contact_phone"],
+        contact_name=contact["contact_name"],
+        has_zalo=contact["has_zalo"],
+        zalo_status=contact["zalo_status"],
+        zalo_url=contact["zalo_url"],
         status="pending",
         poster_account_age_days=(utcnow() - user.created_at).days,
         ai_summary=extract(f"{body.title}. {body.description}").summary,
@@ -188,6 +226,8 @@ class RoomPatch(BaseModel):
     electricity_price: int | None = None
     water_price: int | None = None
     images: list[str] | None = None
+    contact_phone: str | None = Field(None, max_length=30)
+    has_zalo: bool | None = None
     refresh: bool = False
 
 
@@ -197,13 +237,26 @@ def update_room(room_id: int, body: RoomPatch, user: User = Depends(landlord), d
     if body.district is not None and body.district not in DISTRICTS:
         raise HTTPException(422, "Khu vực không hợp lệ")
     old_price, old_place = l.price, (l.district, l.address)
-    data = body.model_dump(exclude_none=True, exclude={"refresh"})
+    data = body.model_dump(exclude_none=True, exclude={"refresh", "contact_phone", "has_zalo"})
     if "amenities" in data:
         data["amenities"] = [a for a in data["amenities"] if a in AMENITY_KEYS]
     if "room_type" in data and data["room_type"] not in ROOM_TYPES:
         data.pop("room_type")
     for k, v in data.items():
         setattr(l, k, v)
+    if body.contact_phone is not None or body.has_zalo is not None:
+        raw_phone = body.contact_phone if body.contact_phone is not None else (l.contact_phone or user.phone)
+        contact = extract_contact_info(
+            f"{l.title}. {l.description}",
+            explicit_phone=raw_phone,
+            explicit_name=l.contact_name or user.full_name,
+            explicit_has_zalo=body.has_zalo,
+        )
+        l.contact_phone = contact["contact_phone"]
+        l.contact_name = contact["contact_name"]
+        l.has_zalo = contact["has_zalo"]
+        l.zalo_status = contact["zalo_status"]
+        l.zalo_url = contact["zalo_url"]
     if (l.district, l.address) != old_place:
         l.lat, l.lng = approx_location(l.district, l.address)
     if body.title or body.description:
@@ -282,12 +335,13 @@ def stats(days: int = 30, user: User = Depends(landlord), db: Session = Depends(
     rooms = _rooms(db, user)
     ids = [r.id for r in rooms]
     today = utcnow().date()
-    cur = _sum_stats(db, ids, today - timedelta(days=days - 1), today + timedelta(days=1))
-    prev = _sum_stats(db, ids, today - timedelta(days=2 * days - 1), today - timedelta(days=days - 1))
+    by_day = _daily_stats_map(db, ids, today - timedelta(days=2 * days - 1), today + timedelta(days=1))
+    cur = _agg_stats_range(by_day, today - timedelta(days=days - 1), today + timedelta(days=1))
+    prev = _agg_stats_range(by_day, today - timedelta(days=2 * days - 1), today - timedelta(days=days - 1))
     daily = []
     for i in range(days - 1, -1, -1):
         d = today - timedelta(days=i)
-        s = _sum_stats(db, ids, d, d + timedelta(days=1))
+        s = by_day.get(d, {"views": 0, "contacts": 0})
         daily.append({"label": d.strftime("%d/%m"), "views": s["views"], "contacts": s["contacts"]})
     # Từ khóa sinh viên hay tìm (từ nhật ký tìm kiếm), so với tiện ích phòng của chủ trọ.
     logs = db.query(SearchLog).filter(SearchLog.created_at >= utcnow() - timedelta(days=30)).all()

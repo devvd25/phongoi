@@ -15,8 +15,8 @@ import type { ListingCard as Listing } from "../lib/types";
 type RecommendationResponse = { total: number; profile: { chips: string[] } | null; top_pick: Listing | null; items: Listing[] };
 
 const TABS = [
+  ["new", "Mới nhất đến cũ"],
   ["match", "Phù hợp nhất"],
-  ["new", "Mới đăng hôm nay"],
   ["cheap", "Giá tốt"],
   ["near", "Gần trường nhất"],
 ] as const;
@@ -30,7 +30,7 @@ const CRIT: Record<string, string> = { budget: "Ngân sách", distance: "Khoản
 
 export default function Recommendations() {
   const { user } = useAuth();
-  const [tab, setTab] = useState<(typeof TABS)[number][0]>("match");
+  const [tab, setTab] = useState<(typeof TABS)[number][0]>("new");
   const qc = useQueryClient();
   const toast = useToast();
   const { data, isLoading } = useQuery<RecommendationResponse>({ queryKey: ["reco", tab], queryFn: () => api(`/recommendations?tab=${tab}`) });
@@ -104,9 +104,9 @@ export default function Recommendations() {
             <div className="card p-10 text-center text-ink-2">Chưa có phòng phù hợp. Hãy nới ngân sách hoặc khoảng cách trong hồ sơ nhu cầu.</div>
           )}
 
-          <div className="flex items-center justify-between"><h2 className="text-h3">Các phòng khác dành cho bạn</h2><span className="text-[13px] text-ink-3">Sắp xếp theo mức phù hợp</span></div>
+          <div className="flex items-center justify-between"><h2 className="text-h3">Các phòng khác dành cho bạn</h2><span className="text-[13px] text-ink-3">{tab === "new" ? "Ưu tiên từ tin mới nhất đến cũ" : "Sắp xếp theo mức phù hợp"}</span></div>
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {isLoading ? Array.from({ length: 4 }, (_, i) => <ListingCardSkeleton key={i} />) : data?.items.map((l, i) => <ListingCard key={l.id} l={l} i={i} />)}
+            {isLoading ? Array.from({ length: 12 }, (_, i) => <ListingCardSkeleton key={i} />) : data?.items.map((l, i) => <ListingCard key={l.id} l={l} i={i} />)}
           </div>
 
           <div className="card flex flex-wrap items-center gap-4 p-5">

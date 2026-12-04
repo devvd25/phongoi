@@ -5,31 +5,63 @@ from secrets import compare_digest
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session, defer, selectinload
 
 from . import catalog_store
 from .catalog import AMENITIES, DISTRICTS, REPORT_REASONS, SCAM_KEYWORDS, norm
 from .config import settings
 from .db import get_db, utcnow
+from .admin_metrics import (
+    crawl_window_summary,
+    kpis_from_window,
+    moderation_counts,
+    pipeline_funnel,
+    recent_crawl_runs,
+    run_funnel,
+    service_status,
+)
+from .db_stats import build_database_overview, run_database_maintenance
 from .fb_group_bot import (
     check_fb_account_live,
+    clean_facebook_url,
     clear_fb_cookie,
     delete_fb_account,
+    extract_group_id,
     get_fb_cookie_status,
     save_fb_cookie,
+    sync_account_joined_groups,
+    update_fb_account_proxy,
 )
 from .llm import active_ai_label, llm_available, model_name
-from .models import AIUsage, AppSetting, CatalogItem, CrawlRun, CrawlSource, ExtractionIssue, Listing, PipelineRun, Report, School, User
+from .llm_admin import build_llm_overview, run_llm_live_test, trigger_gateway_keepalive, update_llm_quota
+from .models import (
+    AIUsage,
+    AppSetting,
+    CatalogItem,
+    CrawlRun,
+    CrawlSource,
+    ExtractionIssue,
+    FbAccountGroup,
+    FbCrawledPost,
+    Listing,
+    ListingSource,
+    PipelineRun,
+    Report,
+    School,
+    User,
+)
 from .notify import notify
-from .pipeline import RawPost, process_raw
+from .pipeline import RawPost, archive_expired_listings, process_raw, purge_expired_listings
 from .pricing import district_stats
 from .risk import apply as apply_risk
 from .risk import assess
-from .search import es, index_listing, reindex_all
+from .search import _get_pg_active_snapshot, es, index_listing, last_search_latency_seconds, reindex_all
 from .security import require_role
 from .serializers import card
+from .source_connectors import API_CONNECTOR_TYPES
 from .source_profiles import profiles as crawler_profiles
 from .source_registry import sync_source_registry
 from .url_safety import validate_public_http_url
@@ -41,6 +73,12 @@ admin = require_role("admin")
 def _setting(db: Session, key: str, default: dict) -> dict:
     s = db.get(AppSetting, key)
     return s.value if s else default
+
+
+def _settings_map(db: Session, defaults: dict[str, dict]) -> dict[str, dict]:
+    rows = db.query(AppSetting).filter(AppSetting.key.in_(list(defaults))).all()
+    found = {r.key: r.value for r in rows}
+    return {k: found.get(k, v) for k, v in defaults.items()}
 
 
 def _is_fb_group_source(s: CrawlSource) -> bool:
@@ -56,12 +94,113 @@ def _is_fb_group_source(s: CrawlSource) -> bool:
     )
 
 
-def source_out(s: CrawlSource, last: CrawlRun | None) -> dict:
+def _is_collector_source(s: CrawlSource) -> bool:
+    return s.kind in ("scrapy", "playwright") or s.connector_type in API_CONNECTOR_TYPES
+
+
+def _is_template_fb_name(name: str | None) -> bool:
+    raw = (name or "").strip()
+    return raw.startswith("AI Bot · FB ") or bool(re.search(r"#\d{2,3}\s*\(", raw))
+
+
+def _realtime_source_enrichment(db: Session, sources_list: list[CrawlSource]) -> dict[int, dict]:
+    if not sources_list:
+        return {}
+    since_24h = utcnow() - timedelta(hours=24)
+
+    active_by_name: dict[str, int] = {
+        sname: int(cnt or 0)
+        for sname, cnt in (
+            db.query(ListingSource.source_name, func.count(func.distinct(ListingSource.listing_id)))
+            .join(Listing, Listing.id == ListingSource.listing_id)
+            .filter(Listing.status == "active")
+            .group_by(ListingSource.source_name)
+            .all()
+        )
+        if sname
+    }
+
+    run_totals_by_sid: dict[int, tuple[int, int]] = {
+        int(sid): (int(tot_new or 0), int(new_24 or 0))
+        for sid, tot_new, new_24 in (
+            db.query(
+                CrawlRun.source_id,
+                func.coalesce(func.sum(CrawlRun.new_count), 0),
+                func.coalesce(func.sum(case((CrawlRun.started_at >= since_24h, CrawlRun.new_count), else_=0)), 0),
+            )
+            .group_by(CrawlRun.source_id)
+            .all()
+        )
+    }
+
+    ag_by_sid: dict[int, list[FbAccountGroup]] = {}
+    ag_by_gid: dict[str, list[FbAccountGroup]] = {}
+    for ag in db.query(FbAccountGroup).all():
+        if ag.source_id:
+            ag_by_sid.setdefault(ag.source_id, []).append(ag)
+        if ag.group_id:
+            ag_by_gid.setdefault(ag.group_id.lower(), []).append(ag)
+
+    enriched: dict[int, dict] = {}
+    for s in sources_list:
+        gid = extract_group_id(s.start_url or "") if _is_fb_group_source(s) else ""
+        ag_rows = ag_by_sid.get(s.id) or (ag_by_gid.get(gid.lower(), []) if gid else [])
+        real_name = s.name
+        if _is_template_fb_name(s.name):
+            for ag in ag_rows:
+                cand = (ag.group_name or "").strip()
+                if cand and not _is_template_fb_name(cand):
+                    real_name = cand
+                    break
+        if ag_rows and not gid:
+            gid = ag_rows[0].group_id or ""
+
+        posts_crawled = sum(int(ag.posts_crawled_total or 0) for ag in ag_rows)
+        ag_new_total = sum(int(ag.posts_new_total or 0) for ag in ag_rows)
+        ag_last_crawled = max((ag.last_crawled_at for ag in ag_rows if ag.last_crawled_at), default=None)
+
+        run_total_new, new_24h = run_totals_by_sid.get(s.id, (0, 0))
+        active_cnt = active_by_name.get(s.name, 0)
+        if real_name != s.name:
+            active_cnt += active_by_name.get(real_name, 0)
+
+        enriched[s.id] = {
+            "display_name": real_name,
+            "group_id": gid or None,
+            "posts_crawled": posts_crawled,
+            "active_listings": active_cnt,
+            "new_24h": new_24h,
+            "total_new": max(run_total_new, ag_new_total, active_cnt),
+            "ag_last_crawled": ag_last_crawled,
+        }
+    return enriched
+
+
+def source_out(s: CrawlSource, last: CrawlRun | None, extra: dict | None = None) -> dict:
+    ext = extra or {}
+    candidates_dt = [
+        dt
+        for dt in (
+            s.last_run_at,
+            (last.finished_at or last.started_at) if last else None,
+            ext.get("ag_last_crawled"),
+        )
+        if dt is not None
+    ]
+    effective_last_run = max(candidates_dt) if candidates_dt else None
+    is_fb = _is_fb_group_source(s)
     return {
         "id": s.id,
-        "name": s.name,
+        "name": ext.get("display_name") or s.name,
+        "raw_name": s.name,
         "kind": s.kind,
-        "source_group": "fb_group" if _is_fb_group_source(s) else "website",
+        "source_group": "fb_group" if is_fb else "website",
+        "is_collector": _is_collector_source(s),
+        "group_id": ext.get("group_id") or (extract_group_id(s.start_url or "") if is_fb else None),
+        "posts_crawled": int(ext.get("posts_crawled", 0)),
+        "active_listings": int(ext.get("active_listings", 0)),
+        "new_24h": int(ext.get("new_24h", last.new_count if last and last.started_at >= utcnow() - timedelta(hours=24) else 0)),
+        "total_new": int(ext.get("total_new", last.new_count if last else 0)),
         "spider": s.spider,
         "profile_id": s.profile_id,
         "profile_version": s.profile_version,
@@ -76,7 +215,7 @@ def source_out(s: CrawlSource, last: CrawlRun | None) -> dict:
         "removable": s.kind not in ("sample", "internal"),
         "enabled": s.enabled,
         "status": s.status if s.enabled else "paused",
-        "last_run_at": s.last_run_at.isoformat() + "Z" if s.last_run_at else None,
+        "last_run_at": effective_last_run.isoformat() + "Z" if effective_last_run else None,
         "last_new": last.new_count if last else 0,
         "error_rate": round(last.error_count / max(1, last.new_count + last.dup_count + last.error_count) * 100, 1) if last else 0,
         "health_score": s.health_score,
@@ -94,6 +233,33 @@ def _last_run(db: Session, source_id: int) -> CrawlRun | None:
     return db.query(CrawlRun).filter_by(source_id=source_id).order_by(CrawlRun.started_at.desc()).first()
 
 
+def _latest_runs_by_source(db: Session, per_source_limit: int = 1) -> dict[int, list[CrawlRun]]:
+    """Lấy tối đa `per_source_limit` lượt chạy gần nhất cho mỗi nguồn bằng 1 truy vấn window."""
+    subq = (
+        db.query(
+            CrawlRun.id.label("run_id"),
+            func.row_number()
+            .over(
+                partition_by=CrawlRun.source_id,
+                order_by=(CrawlRun.started_at.desc(), CrawlRun.id.desc()),
+            )
+            .label("rn"),
+        )
+        .subquery()
+    )
+    rows = (
+        db.query(CrawlRun)
+        .join(subq, CrawlRun.id == subq.c.run_id)
+        .filter(subq.c.rn <= per_source_limit)
+        .order_by(CrawlRun.source_id.asc(), CrawlRun.started_at.desc(), CrawlRun.id.desc())
+        .all()
+    )
+    grouped: dict[int, list[CrawlRun]] = {}
+    for run in rows:
+        grouped.setdefault(run.source_id, []).append(run)
+    return grouped
+
+
 def run_out(r: CrawlRun) -> dict:
     return {
         "id": r.id,
@@ -101,29 +267,17 @@ def run_out(r: CrawlRun) -> dict:
         "status": r.status,
         "new": r.new_count,
         "dup": r.dup_count,
+        "filtered": getattr(r, "filtered_count", 0),
         "errors": r.error_count,
         "duration_s": int((r.finished_at - r.started_at).total_seconds()) if r.finished_at else None,
         "message": r.message,
     }
 
 
-def pipeline_out(p: PipelineRun | None) -> dict | None:
+def pipeline_out(p: PipelineRun | None, services: dict | None = None) -> dict | None:
     if not p:
         return None
-    return {
-        "id": p.id,
-        "started_at": p.started_at.isoformat() + "Z",
-        "duration_s": p.duration_s,
-        "status": p.status,
-        "stages": [
-            {"key": "collect", "label": "Thu thập", "tool": "Scrapy / Playwright", "count": p.collected},
-            {"key": "clean", "label": "Làm sạch, lọc", "tool": "Bộ lọc luật", "count": p.cleaned},
-            {"key": "extract", "label": "Trích xuất LLM", "tool": "JSON có cấu trúc", "count": p.extracted},
-            {"key": "dedupe", "label": "Gộp tin trùng", "tool": "Ảnh + văn bản", "count": p.deduped},
-            {"key": "risk", "label": "Chấm rủi ro", "tool": "Mô hình phân loại", "count": p.scored},
-            {"key": "index", "label": "Đánh chỉ mục", "tool": "Elasticsearch", "count": p.indexed},
-        ],
-    }
+    return run_funnel(p, services if services is not None else service_status())
 
 
 def ai_today(db: Session) -> dict:
@@ -134,58 +288,82 @@ def ai_today(db: Session) -> dict:
 # ---------- Overview ----------
 @router.get("/overview")
 def overview(user=Depends(admin), db: Session = Depends(get_db)):
-    since = utcnow() - timedelta(hours=24)
-    runs = db.query(CrawlRun).filter(CrawlRun.started_at >= since).all()
-    collected = sum(r.new_count + r.dup_count + r.error_count for r in runs)
-    new = sum(r.new_count for r in runs)
-    dup = sum(r.dup_count for r in runs)
-    today = ai_today(db)
-    month_start = utcnow().date().replace(day=1)
-    month_rows = db.query(AIUsage).filter(AIUsage.day >= month_start).all()
-    by_model = Counter()
-    for r in db.query(AIUsage).filter(AIUsage.day == utcnow().date()).all():
-        by_model[(r.task, r.model)] += r.calls
-    budget = _setting(db, "ai_budget", {"monthly": 2_000_000, "alert_pct": 80, "auto_downgrade": True})
-    evals = _setting(db, "eval_extraction", {"f1": 0.91, "json_valid": 99.2, "search_latency_s": 1.4})
+    now = utcnow()
+    services = service_status()
+    window = crawl_window_summary(db, _is_fb_group_source, hours=24)
+    kpis = kpis_from_window(window)
+    new = kpis["valid_24h"]
 
-    recent_pipeline = db.query(PipelineRun).order_by(PipelineRun.started_at.desc()).first()
-    if collected > 0:
-        pipeline_data = {
-            "id": recent_pipeline.id if recent_pipeline else 1,
-            "started_at": (recent_pipeline.started_at if recent_pipeline else utcnow()).isoformat() + "Z",
-            "duration_s": recent_pipeline.duration_s if recent_pipeline and recent_pipeline.duration_s else 45,
-            "status": "success",
-            "stages": [
-                {"key": "collect", "label": "Thu thập", "tool": "Scrapy / Playwright", "count": collected},
-                {"key": "clean", "label": "Làm sạch, lọc", "tool": "Bộ lọc luật", "count": collected},
-                {"key": "extract", "label": "Trích xuất LLM", "tool": "JSON có cấu trúc", "count": collected},
-                {"key": "dedupe", "label": "Gộp tin trùng", "tool": "Ảnh + văn bản", "count": dup},
-                {"key": "risk", "label": "Chấm rủi ro", "tool": "Mô hình phân loại", "count": new},
-                {"key": "index", "label": "Đánh chỉ mục", "tool": "Elasticsearch", "count": new},
-            ],
-        }
-    else:
-        last_valid = db.query(PipelineRun).filter(PipelineRun.collected > 0).order_by(PipelineRun.started_at.desc()).first()
-        pipeline_data = pipeline_out(last_valid or recent_pipeline)
+    today_date = now.date()
+    month_start = today_date.replace(day=1)
+    month_rows = db.query(AIUsage).filter(AIUsage.day >= month_start).all()
+    today_rows = [r for r in month_rows if r.day == today_date]
+    today = {
+        "cost": round(sum(r.cost_vnd for r in today_rows)),
+        "calls": sum(r.calls for r in today_rows),
+        "tokens": sum(r.tokens for r in today_rows),
+    }
+    by_model = Counter()
+    for r in today_rows:
+        by_model[(r.task, r.model)] += r.calls
+
+    cfg_map = _settings_map(
+        db,
+        {
+            "ai_budget": {"monthly": 2_000_000, "alert_pct": 80, "auto_downgrade": True},
+            "eval_extraction": {"f1": 0.91, "json_valid": 99.2, "search_latency_s": 1.4},
+            "dataset_meta": {"mode": "live", "label": "Dữ liệu vận hành", "seeded": False},
+            "crawler_pause_state": {},
+            "paused_crawl_snapshot": {},
+        },
+    )
+    budget = cfg_map["ai_budget"]
+    evals = cfg_map["eval_extraction"]
+
+    all_sources = db.query(CrawlSource).all()
+    latest_by_source = _latest_runs_by_source(db, per_source_limit=1)
+    rt_map = _realtime_source_enrichment(db, all_sources)
+
+    live_evals = {
+        **evals,
+        "search_latency_s": last_search_latency_seconds(),
+    }
 
     return {
-        "dataset": _setting(db, "dataset_meta", {"mode": "live", "label": "Dữ liệu vận hành", "seeded": False}),
+        "dataset": cfg_map["dataset_meta"],
         "kpis": {
-            "collected_24h": collected,
-            "valid_24h": new,
-            "valid_rate": round(new / collected * 100, 1) if collected else 0,
-            "merged_24h": dup,
-            "merged_rate": round(dup / collected * 100, 1) if collected else 0,
+            **kpis,
             "ai_cost_today": today["cost"],
             "ai_cost_per_listing": round(today["cost"] / new) if new else 0,
         },
-        "services": {"elasticsearch": bool(es()), "llm": True, "llm_model": active_ai_label(),
-                     "queue": "redis" if settings.redis_url else "eager"},
-        "pipeline": pipeline_data,
-        "sources": [source_out(s, _last_run(db, s.id)) for s in db.query(CrawlSource).all()],
+        "services": services,
+        "crawler_control": _crawler_control_state(db, preloaded=cfg_map),
+        "window": window,
+        "pipeline": pipeline_funnel(window, services),
+        "moderation": moderation_counts(db),
+        "sources": [source_out(s, (latest_by_source.get(s.id) or [None])[0], rt_map.get(s.id)) for s in all_sources],
         "llm_usage": [{"task": t, "model": m, "calls": c} for (t, m), c in by_model.most_common()],
-        "eval": evals,
+        "eval": live_evals,
         "budget": {**budget, "used": round(sum(r.cost_vnd for r in month_rows))},
+    }
+
+
+def _crawler_control_state(db: Session, preloaded: dict[str, dict] | None = None) -> dict:
+    if preloaded is not None:
+        p_val = preloaded.get("crawler_pause_state") or {}
+        s_val = preloaded.get("paused_crawl_snapshot") or {}
+    else:
+        pause_row = db.get(AppSetting, "crawler_pause_state")
+        snap_row = db.get(AppSetting, "paused_crawl_snapshot")
+        p_val = pause_row.value if pause_row and isinstance(pause_row.value, dict) else {}
+        s_val = snap_row.value if snap_row and isinstance(snap_row.value, dict) else {}
+    paused = bool(p_val.get("paused")) if isinstance(p_val, dict) else False
+    paused_at = p_val.get("paused_at") if isinstance(p_val, dict) else None
+    saved_ids = list(s_val.get("source_ids") or []) if isinstance(s_val, dict) else []
+    return {
+        "paused": paused,
+        "paused_at": paused_at,
+        "restorable_count": len(saved_ids),
     }
 
 
@@ -197,10 +375,13 @@ def source_profiles(user=Depends(admin)):
 
 @router.get("/sources")
 def sources(user=Depends(admin), db: Session = Depends(get_db)):
+    all_sources = db.query(CrawlSource).all()
+    runs_by_source = _latest_runs_by_source(db, per_source_limit=8)
+    rt_map = _realtime_source_enrichment(db, all_sources)
     out = []
-    for s in db.query(CrawlSource).all():
-        runs = db.query(CrawlRun).filter_by(source_id=s.id).order_by(CrawlRun.started_at.desc()).limit(8).all()
-        out.append({**source_out(s, runs[0] if runs else None), "runs": [run_out(r) for r in runs]})
+    for s in all_sources:
+        runs = runs_by_source.get(s.id, [])
+        out.append({**source_out(s, runs[0] if runs else None, rt_map.get(s.id)), "runs": [run_out(r) for r in runs]})
     return out
 
 
@@ -288,6 +469,14 @@ class FbCookieIn(BaseModel):
     cookie_input: str = Field(min_length=5, max_length=200_000)
     label: str = Field("", max_length=80)
     proxy_url: str = Field("", max_length=300)
+    clear_proxy: bool = False
+    check_live: bool = True
+    replace_account_id: str | None = None
+
+
+class FbProxyIn(BaseModel):
+    proxy_url: str = Field("", max_length=300)
+    clear_proxy: bool = False
     check_live: bool = True
 
 
@@ -308,9 +497,24 @@ def update_fb_cookie(body: FbCookieIn, user=Depends(admin)):
             label=body.label,
             proxy_url=body.proxy_url,
             check_live=body.check_live,
+            replace_account_id=body.replace_account_id,
+            clear_proxy=body.clear_proxy,
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/fb-cookie/{account_id}/proxy")
+def update_fb_cookie_proxy(account_id: str, body: FbProxyIn, user=Depends(admin)):
+    try:
+        return update_fb_account_proxy(
+            account_id,
+            proxy_url=body.proxy_url,
+            clear_proxy=body.clear_proxy,
+            check_live=body.check_live,
+        )
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 @router.post("/fb-cookie/check")
@@ -326,6 +530,395 @@ def remove_one_fb_cookie(account_id: str, user=Depends(admin)):
 @router.delete("/fb-cookie")
 def delete_fb_cookie(user=Depends(admin)):
     return clear_fb_cookie()
+
+
+class FbSyncAccountIn(BaseModel):
+    auto_add_rental_sources: bool = True
+
+
+class FbPromoteSourceIn(BaseModel):
+    account_c_user: str = Field(..., min_length=1, max_length=64)
+    group_id: str = Field(..., min_length=1, max_length=64)
+    enabled: bool = True
+
+
+def _serialize_fb_account_group(row: FbAccountGroup) -> dict:
+    return {
+        "id": row.id,
+        "account_c_user": row.account_c_user,
+        "group_id": row.group_id,
+        "group_name": row.group_name,
+        "group_url": row.group_url,
+        "group_privacy": row.group_privacy,
+        "is_rental_relevant": bool(row.is_rental_relevant),
+        "origin_type": row.origin_type,
+        "membership_status": row.membership_status,
+        "source_id": row.source_id,
+        "posts_crawled_total": row.posts_crawled_total or 0,
+        "posts_new_total": row.posts_new_total or 0,
+        "posts_dup_id_total": row.posts_dup_id_total or 0,
+        "posts_dup_content_total": row.posts_dup_content_total or 0,
+        "posts_filtered_total": row.posts_filtered_total or 0,
+        "last_post_id": row.last_post_id,
+        "last_new_post_at": row.last_new_post_at.isoformat() + "Z" if row.last_new_post_at else None,
+        "last_crawled_at": row.last_crawled_at.isoformat() + "Z" if row.last_crawled_at else None,
+    }
+
+
+@router.get("/fb-groups/dashboard")
+def fb_groups_dashboard(db: Session = Depends(get_db), user=Depends(admin)):
+    cookie_status = get_fb_cookie_status()
+    pool_accounts = cookie_status.get("accounts", [])
+
+    group_rows = (
+        db.query(FbAccountGroup)
+        .order_by(FbAccountGroup.posts_crawled_total.desc(), FbAccountGroup.id.desc())
+        .all()
+    )
+    fb_sources = [s for s in db.query(CrawlSource).order_by(CrawlSource.id.asc()).all() if _is_fb_group_source(s)]
+
+    source_by_gid: dict[str, CrawlSource] = {}
+    for src in fb_sources:
+        gid = extract_group_id(src.start_url or "")
+        if gid:
+            source_by_gid[gid] = src
+
+    groups_by_user: dict[str, list[FbAccountGroup]] = {}
+    groups_by_gid: dict[str, list[FbAccountGroup]] = {}
+    for row in group_rows:
+        groups_by_user.setdefault(row.account_c_user, []).append(row)
+        groups_by_gid.setdefault(row.group_id, []).append(row)
+
+    account_label_by_user = {str(a.get("c_user") or ""): str(a.get("label") or a.get("id") or "") for a in pool_accounts}
+
+    accounts_out = []
+    for acc in pool_accounts:
+        c_user = str(acc.get("c_user") or "").strip()
+        owned = groups_by_user.get(c_user, [])
+        total_crawled = sum(r.posts_crawled_total or 0 for r in owned)
+        total_new = sum(r.posts_new_total or 0 for r in owned)
+        total_deduped = sum((r.posts_dup_id_total or 0) + (r.posts_dup_content_total or 0) for r in owned)
+        joined_cnt = sum(1 for r in owned if r.membership_status == "joined")
+        discovered_cnt = sum(1 for r in owned if r.origin_type == "account_discovered")
+        accounts_out.append(
+            {
+                **acc,
+                "joined_group_count": joined_cnt,
+                "discovered_sources_count": discovered_cnt,
+                "total_posts_crawled": total_crawled,
+                "total_new": total_new,
+                "total_deduped": total_deduped,
+                "groups": [_serialize_fb_account_group(r) for r in owned],
+            }
+        )
+
+    sources_out = []
+    for src in fb_sources:
+        gid = extract_group_id(src.start_url or "")
+        linked_rows = groups_by_gid.get(gid, []) if gid else []
+        cfg = src.config or {}
+        sources_out.append(
+            {
+                "id": src.id,
+                "name": src.name,
+                "start_url": src.start_url,
+                "group_id": gid,
+                "enabled": src.enabled,
+                "status": src.status,
+                "origin_type": cfg.get("origin") or "system_preset",
+                "last_run_at": src.last_run_at.isoformat() + "Z" if src.last_run_at else None,
+                "total_crawled": sum(r.posts_crawled_total or 0 for r in linked_rows),
+                "total_new": sum(r.posts_new_total or 0 for r in linked_rows),
+                "joined_accounts": [
+                    {
+                        "c_user": r.account_c_user,
+                        "label": account_label_by_user.get(r.account_c_user) or r.account_c_user,
+                        "membership_status": r.membership_status,
+                        "posts_crawled_total": r.posts_crawled_total or 0,
+                        "posts_new_total": r.posts_new_total or 0,
+                    }
+                    for r in linked_rows
+                ],
+            }
+        )
+
+    preset_count = sum(1 for s in fb_sources if (s.config or {}).get("origin") != "account_discovered")
+    discovered_count = sum(1 for s in fb_sources if (s.config or {}).get("origin") == "account_discovered")
+
+    return {
+        "summary": {
+            "total_accounts": cookie_status.get("total_accounts", len(accounts_out)),
+            "live_accounts": cookie_status.get("live_count", 0),
+            "total_system_preset_groups": preset_count,
+            "total_discovered_groups": discovered_count,
+            "total_active_fb_sources": sum(1 for s in fb_sources if s.enabled),
+            "total_crawled_posts": sum(r.posts_crawled_total or 0 for r in group_rows),
+            "total_new_posts": sum(r.posts_new_total or 0 for r in group_rows),
+            "dedup_by_id": sum(r.posts_dup_id_total or 0 for r in group_rows),
+            "dedup_by_content": sum(r.posts_dup_content_total or 0 for r in group_rows),
+            "filtered_spam_or_stale": sum(r.posts_filtered_total or 0 for r in group_rows),
+            "max_post_age_days": settings.max_post_age_days,
+            "hard_delete_age_days": settings.hard_delete_age_days,
+        },
+        "accounts": accounts_out,
+        "sources": sources_out,
+    }
+
+
+@router.post("/fb-groups/sync-account/{account_id}")
+def sync_fb_account_groups(
+    account_id: str,
+    body: FbSyncAccountIn | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(admin),
+):
+    auto_add = body.auto_add_rental_sources if body is not None else True
+    try:
+        return sync_account_joined_groups(db, account_id, auto_add_rental_sources=auto_add)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/fb-groups/promote-source")
+def promote_fb_group_source(
+    body: FbPromoteSourceIn,
+    db: Session = Depends(get_db),
+    user=Depends(admin),
+):
+    row = (
+        db.query(FbAccountGroup)
+        .filter_by(account_c_user=body.account_c_user.strip(), group_id=body.group_id.strip())
+        .first()
+    )
+    if not row:
+        raise HTTPException(404, "Không tìm thấy group này dưới tài khoản Facebook đã chọn")
+
+    src = db.get(CrawlSource, row.source_id) if row.source_id else None
+    if src is None:
+        for cand in db.query(CrawlSource).all():
+            if _is_fb_group_source(cand) and extract_group_id(cand.start_url or "") == row.group_id:
+                src = cand
+                break
+
+    if src is None:
+        clean_url = clean_facebook_url(row.group_url) or f"https://www.facebook.com/groups/{row.group_id}/"
+        src = CrawlSource(
+            name=f"FB {row.group_name}"[:120],
+            kind="playwright",
+            connector_type="fb_group",
+            integration_status="ready",
+            start_url=clean_url,
+            frequency_minutes=120,
+            max_pages=3,
+            obey_robots=False,
+            enabled=body.enabled,
+            status="ok" if body.enabled else "paused",
+            approved_at=utcnow(),
+            config={
+                "terms_checked": True,
+                "origin": "account_discovered",
+                "owner_c_user": row.account_c_user,
+            },
+        )
+        db.add(src)
+        db.flush()
+    else:
+        src.enabled = body.enabled
+        src.status = "ok" if body.enabled else "paused"
+        if not src.approved_at:
+            src.approved_at = utcnow()
+
+    row.source_id = src.id
+    db.commit()
+    db.refresh(src)
+    return {
+        "source_id": src.id,
+        "enabled": src.enabled,
+        "name": src.name,
+        "group_id": row.group_id,
+    }
+
+
+@router.get("/fb-groups/dedup-logs")
+def fb_groups_dedup_logs(
+    account_c_user: str | None = None,
+    group_id: str | None = None,
+    dedup_result: str | None = None,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    user=Depends(admin),
+):
+    q = db.query(FbCrawledPost)
+    if account_c_user:
+        q = q.filter(FbCrawledPost.account_c_user == account_c_user.strip())
+    if group_id:
+        q = q.filter(FbCrawledPost.group_id == group_id.strip())
+    if dedup_result:
+        q = q.filter(FbCrawledPost.dedup_result == dedup_result.strip())
+    rows = (
+        q.order_by(FbCrawledPost.last_seen_at.desc(), FbCrawledPost.id.desc())
+        .limit(max(1, min(limit, 200)))
+        .all()
+    )
+    return {
+        "items": [
+            {
+                "id": r.id,
+                "fb_post_id": r.fb_post_id,
+                "content_hash": r.content_hash,
+                "text_snippet": r.text_snippet,
+                "group_id": r.group_id,
+                "account_c_user": r.account_c_user,
+                "listing_id": r.listing_id,
+                "dedup_result": r.dedup_result,
+                "hit_count": r.hit_count,
+                "posted_at": r.posted_at.isoformat() + "Z" if r.posted_at else None,
+                "first_seen_at": r.first_seen_at.isoformat() + "Z" if r.first_seen_at else None,
+                "last_seen_at": r.last_seen_at.isoformat() + "Z" if r.last_seen_at else None,
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.post("/fb-groups/cleanup-31d")
+def fb_groups_cleanup_31d(db: Session = Depends(get_db), user=Depends(admin)):
+    archived = archive_expired_listings(db, max_age_days=settings.max_post_age_days)
+    purged = purge_expired_listings(db, delete_after_days=settings.hard_delete_age_days, reindex=True)
+    return {
+        "max_post_age_days": settings.max_post_age_days,
+        "hard_delete_age_days": settings.hard_delete_age_days,
+        **archived,
+        **purged,
+    }
+
+
+@router.get("/sources/control-state")
+def get_sources_control_state(user=Depends(admin), db: Session = Depends(get_db)):
+    return _crawler_control_state(db)
+
+
+@router.post("/sources/stop-all")
+def stop_all_sources(
+    body: "RunEnabledIn | None" = None,
+    scope: Literal["all", "web", "fb"] = "all",
+    user=Depends(admin),
+    db: Session = Depends(get_db),
+):
+    from .worker import set_crawler_paused
+
+    effective_scope = body.scope if body and body.scope != "all" else scope
+    all_sources = db.query(CrawlSource).order_by(CrawlSource.id).all()
+
+    def _matches_scope(src: CrawlSource) -> bool:
+        if not _is_collector_source(src):
+            return False
+        is_fb = _is_fb_group_source(src)
+        if effective_scope == "fb" and not is_fb:
+            return False
+        if effective_scope == "web" and is_fb:
+            return False
+        return True
+
+    target_sources = [s for s in all_sources if _matches_scope(s)]
+    currently_enabled_ids = [s.id for s in target_sources if s.enabled]
+
+    snap_row = db.get(AppSetting, "paused_crawl_snapshot") or AppSetting(key="paused_crawl_snapshot", value={})
+    prev_ids = list((snap_row.value or {}).get("source_ids") or []) if isinstance(snap_row.value, dict) else []
+    merged_ids = sorted({int(x) for x in (*prev_ids, *currently_enabled_ids)})
+    now_iso = utcnow().isoformat() + "Z"
+    snap_row.value = {"source_ids": merged_ids, "paused_at": now_iso}
+    db.add(snap_row)
+
+    stopped_count = 0
+    target_ids = [s.id for s in target_sources]
+    for s in target_sources:
+        if s.enabled or s.status == "running":
+            stopped_count += 1
+        s.enabled = False
+        s.status = "paused"
+
+    aborted_runs = 0
+    if target_ids:
+        running_runs = (
+            db.query(CrawlRun)
+            .filter(CrawlRun.status == "running", CrawlRun.source_id.in_(target_ids))
+            .all()
+        )
+        now_dt = utcnow()
+        for r in running_runs:
+            r.status = "partial"
+            r.finished_at = now_dt
+            r.message = "Đã dừng thu thập theo yêu cầu của Quản trị viên"
+            aborted_runs += 1
+
+    pause_row = db.get(AppSetting, "crawler_pause_state") or AppSetting(key="crawler_pause_state", value={})
+    pause_row.value = {"paused": True, "paused_at": now_iso, "scope": effective_scope}
+    db.add(pause_row)
+    db.commit()
+
+    purged = set_crawler_paused(True)
+    return {
+        "paused": True,
+        "stopped_sources": stopped_count,
+        "aborted_runs": aborted_runs,
+        "purged_queue": purged,
+        "restorable_count": len(merged_ids),
+    }
+
+
+@router.post("/sources/resume-all")
+def resume_all_sources(
+    body: "RunEnabledIn | None" = None,
+    scope: Literal["all", "web", "fb"] = "all",
+    user=Depends(admin),
+    db: Session = Depends(get_db),
+):
+    from .worker import set_crawler_paused
+
+    effective_scope = body.scope if body and body.scope != "all" else scope
+    set_crawler_paused(False)
+
+    snap_row = db.get(AppSetting, "paused_crawl_snapshot")
+    saved_ids = set(int(x) for x in ((snap_row.value or {}).get("source_ids") or [])) if snap_row and isinstance(snap_row.value, dict) else set()
+
+    all_sources = db.query(CrawlSource).order_by(CrawlSource.id).all()
+    restored_ids: list[int] = []
+    for s in all_sources:
+        if not _is_collector_source(s):
+            continue
+        is_fb = _is_fb_group_source(s)
+        if effective_scope == "fb" and not is_fb:
+            continue
+        if effective_scope == "web" and is_fb:
+            continue
+        if saved_ids:
+            if s.id not in saved_ids:
+                continue
+        elif s.integration_status != "ready":
+            continue
+        s.enabled = True
+        if s.status == "paused":
+            s.status = "ok"
+        restored_ids.append(s.id)
+
+    remaining_ids = sorted(saved_ids - set(restored_ids))
+    if snap_row is not None:
+        snap_row.value = {"source_ids": remaining_ids, "paused_at": None}
+        db.add(snap_row)
+
+    pause_row = db.get(AppSetting, "crawler_pause_state") or AppSetting(key="crawler_pause_state", value={})
+    pause_row.value = {"paused": bool(remaining_ids), "paused_at": None}
+    db.add(pause_row)
+    db.commit()
+
+    return {
+        "paused": bool(remaining_ids),
+        "restored_count": len(restored_ids),
+        "restorable_count": len(remaining_ids),
+    }
 
 
 @router.post("/sources/{source_id}/approve")
@@ -381,7 +974,10 @@ def update_source(source_id: int, body: SourcePatch, user=Depends(admin), db: Se
     for k, v in data.items():
         setattr(s, k, v)
     if s.enabled:
+        from .worker import set_crawler_paused
+
         _check_crawlable(s)
+        set_crawler_paused(False)
         if s.status == "paused":
             s.status = "ok"
     db.commit()
@@ -436,7 +1032,7 @@ def run_enabled_sources(
             continue
         if effective_scope == "web" and is_fb:
             continue
-        is_collector = source.kind in ("scrapy", "playwright") or source.connector_type == "rest_api"
+        is_collector = source.kind in ("scrapy", "playwright") or source.connector_type in API_CONNECTOR_TYPES
         if not is_collector:
             continue
         if source.status == "running":
@@ -450,6 +1046,14 @@ def run_enabled_sources(
         queued.append({"id": source.id, "name": source.name})
 
     source_ids = [source["id"] for source in queued]
+    if source_ids:
+        from .worker import set_crawler_paused
+
+        set_crawler_paused(False)
+        pause_row = db.get(AppSetting, "crawler_pause_state")
+        if pause_row:
+            pause_row.value = {"paused": False, "paused_at": None}
+            db.commit()
     if settings.redis_url:
         _dispatch_source_runs(source_ids)
     elif source_ids:
@@ -474,21 +1078,127 @@ def run_source(source_id: int, user=Depends(admin), db: Session = Depends(get_db
     if not s:
         raise HTTPException(404, "Không tìm thấy nguồn")
     _check_crawlable(s)
+    from .worker import set_crawler_paused
+
+    set_crawler_paused(False)
     res = crawl_source.delay(source_id)
     return {"queued": True, "eager": not settings.redis_url, "result": res.result if not settings.redis_url else None}
+
+
+def _compute_realtime_pipeline_telemetry(db: Session, services: dict) -> tuple[int, list[dict], list[dict]]:
+    is_pg = getattr(getattr(db.get_bind(), "dialect", None), "name", "") == "postgresql"
+    active_rows = _get_pg_active_snapshot()[0] if is_pg else db.query(Listing).filter(Listing.status == "active").all()
+    total_active = len(active_rows)
+    denom = max(1, total_active)
+
+    c_price = sum(1 for r in active_rows if (r.price or 0) > 0)
+    c_addr = sum(1 for r in active_rows if bool(r.district and (r.address or r.street)))
+    c_type = sum(1 for r in active_rows if bool(r.room_type))
+    c_area = sum(1 for r in active_rows if (r.area or 0) > 0)
+    c_amen = sum(1 for r in active_rows if len(r.amenities or []) > 0)
+    c_phone = sum(1 for r in active_rows if bool(r.contact_phone))
+    c_util = sum(1 for r in active_rows if r.electricity_price is not None or r.water_price is not None)
+
+    field_accuracy = [
+        {"field": "Giá thuê", "f1": round(c_price / denom, 3), "count": c_price, "total": total_active},
+        {"field": "Khu vực & Địa chỉ", "f1": round(c_addr / denom, 3), "count": c_addr, "total": total_active},
+        {"field": "Loại hình phòng", "f1": round(c_type / denom, 3), "count": c_type, "total": total_active},
+        {"field": "Diện tích (m²)", "f1": round(c_area / denom, 3), "count": c_area, "total": total_active},
+        {"field": "Tiện ích phòng", "f1": round(c_amen / denom, 3), "count": c_amen, "total": total_active},
+        {"field": "Số điện thoại / Zalo", "f1": round(c_phone / denom, 3), "count": c_phone, "total": total_active},
+        {"field": "Đơn giá Điện / Nước", "f1": round(c_util / denom, 3), "count": c_util, "total": total_active},
+    ]
+
+    core_f1 = round((c_price + c_addr + c_type + c_area) / (4 * denom), 2) if total_active else 0.0
+    from .llm_admin import _fetch_gateway_status
+
+    gw = _fetch_gateway_status()
+    gw_logs = gw.get("recent_logs") or []
+    if gw_logs:
+        ok_logs = sum(1 for item in gw_logs if item.get("status") == "ok" or item.get("http_status") == 200)
+        json_valid_pct = round(100.0 * ok_logs / len(gw_logs), 1)
+    else:
+        json_valid_pct = 100.0
+
+    usage_by_model = (
+        db.query(
+            AIUsage.model,
+            func.coalesce(func.sum(AIUsage.calls), 0),
+            func.coalesce(func.sum(AIUsage.cost_vnd), 0),
+        )
+        .filter(AIUsage.model != "qwen3:4b")
+        .group_by(AIUsage.model)
+        .all()
+    )
+    llm_on = bool(services.get("llm"))
+    cur_llm_name = model_name() if llm_on else "muse-spark"
+    llm_calls = sum(int(calls or 0) for m, calls, _ in usage_by_model if m == cur_llm_name)
+    llm_cost_sum = sum(float(cost or 0) for m, _, cost in usage_by_model if m == cur_llm_name)
+    llm_unit_cost = round(llm_cost_sum / max(1, llm_calls)) if llm_calls else 0
+
+    engines: list[dict] = [
+        {
+            "name": f"{cur_llm_name} · JSON Schema + Rule Hậu kiểm",
+            "f1": core_f1,
+            "cost": llm_unit_cost,
+            "json_valid": json_valid_pct,
+            "calls": llm_calls,
+            "current": llm_on,
+        },
+        {
+            "name": "ML CPU (LinearSVC + GBR) + Rule-Base Đà Nẵng",
+            "f1": core_f1,
+            "cost": 0,
+            "json_valid": 100.0,
+            "calls": total_active,
+            "current": True,
+        },
+    ]
+    for m_name, calls, cost in usage_by_model:
+        if m_name and m_name != cur_llm_name and int(calls or 0) > 0:
+            engines.append(
+                {
+                    "name": f"{m_name} (lịch sử gọi API)",
+                    "f1": core_f1,
+                    "cost": round(float(cost or 0) / max(1, int(calls or 0))),
+                    "json_valid": json_valid_pct,
+                    "calls": int(calls or 0),
+                    "current": False,
+                }
+            )
+
+    return total_active, field_accuracy, engines
 
 
 # ---------- Pipeline ----------
 @router.get("/pipeline")
 def pipeline(user=Depends(admin), db: Session = Depends(get_db)):
+    services = service_status()
+    window = crawl_window_summary(db, _is_fb_group_source, hours=24)
     runs = db.query(PipelineRun).order_by(PipelineRun.started_at.desc()).limit(8).all()
-    issues = db.query(ExtractionIssue).order_by(ExtractionIssue.created_at.desc()).limit(6).all()
+    issues = db.query(ExtractionIssue).order_by(ExtractionIssue.created_at.desc()).limit(10).all()
+    evaluated_listings, field_accuracy, prompt_versions = _compute_realtime_pipeline_telemetry(db, services)
     return {
-        "latest": pipeline_out(runs[0] if runs else None),
-        "runs": [{**pipeline_out(r), "valid": r.indexed, "collected": r.collected} for r in runs],
-        "field_accuracy": _setting(db, "eval_fields", {"fields": []})["fields"],
-        "prompt_versions": _setting(db, "prompt_versions", {"versions": []})["versions"],
-        "issues": [{"id": i.id, "snippet": i.snippet, "reason": i.reason, "payload": i.payload} for i in issues],
+        "services": services,
+        "window": window,
+        "kpis": kpis_from_window(window),
+        "funnel": pipeline_funnel(window, services),
+        "recent_runs": recent_crawl_runs(db, _is_fb_group_source, limit=20),
+        "latest": pipeline_out(runs[0] if runs else None, services),
+        "runs": [{**pipeline_out(r, services), "valid": r.indexed, "collected": r.collected} for r in runs],
+        "evaluated_listings": evaluated_listings,
+        "field_accuracy": field_accuracy,
+        "prompt_versions": prompt_versions,
+        "issues": [
+            {
+                "id": i.id,
+                "snippet": i.snippet,
+                "reason": i.reason,
+                "payload": i.payload,
+                "created_at": i.created_at.isoformat() + "Z" if i.created_at else None,
+            }
+            for i in issues
+        ],
     }
 
 
@@ -500,26 +1210,53 @@ def _reports(db: Session, listing_id: int) -> list[Report]:
 @router.get("/moderation")
 def moderation(tab: Literal["queue", "ai", "reports", "pending", "done"] = "queue", user=Depends(admin), db: Session = Depends(get_db)):
     stats = district_stats(db)
-    reported_ids = {r.listing_id for r in db.query(Report).filter(Report.status.in_(["new", "processing"])).all()}
-    q = db.query(Listing)
+    reported_ids = {lid for (lid,) in db.query(Report.listing_id).filter(Report.status.in_(["new", "processing"])).all()}
+    mod_opts = (defer(Listing.description), selectinload(Listing.sources).defer(ListingSource.raw_text))
+    flagged = (
+        db.query(Listing)
+        .options(*mod_opts)
+        .filter(Listing.status == "active", Listing.risk_score >= 50, Listing.risk_dismissed.is_(False))
+        .all()
+    )
+    flagged_ids = {l.id for l in flagged}
+
     if tab == "pending":
-        rows = q.filter(Listing.status == "pending").all()
+        rows = db.query(Listing).options(*mod_opts).filter(Listing.status == "pending").all()
     elif tab == "done":
-        rows = q.filter(Listing.status == "hidden").all()
+        rows = db.query(Listing).options(*mod_opts).filter(Listing.status == "hidden").all()
+    elif tab == "ai":
+        rows = flagged
     else:
-        flagged = q.filter(Listing.status == "active", Listing.risk_score >= 50, Listing.risk_dismissed.is_(False)).all()
-        reported = q.filter(Listing.id.in_(reported_ids)).all() if reported_ids else []
-        rows = {"ai": flagged, "reports": reported}.get(tab) or list({l.id: l for l in flagged + reported}.values())
+        missing_reported_ids = list(reported_ids - flagged_ids) if tab != "reports" else list(reported_ids)
+        reported = (
+            db.query(Listing).options(*mod_opts).filter(Listing.id.in_(missing_reported_ids)).all()
+            if missing_reported_ids
+            else []
+        )
+        rows = reported if tab == "reports" else list({l.id: l for l in flagged + reported}.values())
+
     rows.sort(key=lambda l: -l.risk_score)
+    pending_count = (
+        len(rows)
+        if tab == "pending"
+        else int(db.query(func.count(Listing.id)).filter(Listing.status == "pending").scalar() or 0)
+    )
     counts = {
-        "queue": len({l.id for l in db.query(Listing).filter(Listing.status == "active", Listing.risk_score >= 50, Listing.risk_dismissed.is_(False)).all()} | reported_ids),
-        "ai": db.query(func.count(Listing.id)).filter(Listing.status == "active", Listing.risk_score >= 50, Listing.risk_dismissed.is_(False)).scalar(),
+        "queue": len(flagged_ids | reported_ids),
+        "ai": len(flagged),
         "reports": len(reported_ids),
-        "pending": db.query(func.count(Listing.id)).filter(Listing.status == "pending").scalar(),
+        "pending": pending_count,
     }
+    top_rows = rows[:50]
+    top_ids = [l.id for l in top_rows]
+    reports_by_lid: dict[int, list[Report]] = {}
+    if top_ids:
+        for rep in db.query(Report).filter(Report.listing_id.in_(top_ids)).order_by(Report.created_at.desc()).all():
+            reports_by_lid.setdefault(rep.listing_id, []).append(rep)
+
     items = []
-    for l in rows[:50]:
-        reps = _reports(db, l.id)
+    for l in top_rows:
+        reps = reports_by_lid.get(l.id, [])
         items.append({**card(l, None, stats), "report_count": len(reps), "main_reason": (l.risk_reasons or ["Chờ duyệt"])[0],
                       "source": l.sources[0].source_name if l.sources else "Phòng Ơi"})
     return {"counts": counts, "items": items}
@@ -580,6 +1317,13 @@ def reports(status: str | None = None, user=Depends(admin), db: Session = Depend
     by_reason = Counter(r.reason for r in allr)
     done = [r for r in allr if r.status in ("resolved", "rejected")]
     confirmed = sum(1 for r in allr if r.status == "resolved")
+    top_reports = rows[:40]
+    listing_ids = sorted({r.listing_id for r in top_reports})
+    titles_by_id = (
+        dict(db.query(Listing.id, Listing.title).filter(Listing.id.in_(listing_ids)).all())
+        if listing_ids
+        else {}
+    )
     return {
         "kpis": {
             "new": sum(1 for r in allr if r.status == "new"),
@@ -589,12 +1333,13 @@ def reports(status: str | None = None, user=Depends(admin), db: Session = Depend
             "total": len(allr),
             "avg_hours": 6.2 if done else 0,
         },
-        "by_reason": [{"reason": REPORT_REASONS[k], "share": round(v / len(allr), 2)} for k, v in by_reason.most_common()] if allr else [],
+        "by_reason": [{"reason": REPORT_REASONS.get(k, k), "share": round(v / len(allr), 2)} for k, v in by_reason.most_common()] if allr else [],
         "items": [
-            {"id": r.id, "code": f"#R{r.id:03d}", "listing_id": r.listing_id, "listing_title": db.get(Listing, r.listing_id).title,
+            {"id": r.id, "code": f"#R{r.id:03d}", "listing_id": r.listing_id,
+             "listing_title": titles_by_id.get(r.listing_id, "Tin đã ẩn / xóa"),
              "reason": REPORT_REASONS.get(r.reason, r.reason), "reporter": r.reporter_label, "status": r.status,
              "created_at": r.created_at.isoformat() + "Z"}
-            for r in rows[:40]
+            for r in top_reports
         ],
     }
 
@@ -666,6 +1411,91 @@ def set_budget(body: BudgetIn, user=Depends(admin), db: Session = Depends(get_db
     db.add(s)
     db.commit()
     return s.value
+
+
+# ---------- Quản Lý LLM ----------
+class LlmQuotaIn(BaseModel):
+    total_tokens: int = Field(ge=1_000, le=100_000_000_000)
+    manual_offset_tokens: int = Field(default=0, ge=0, le=100_000_000_000)
+    alert_pct: int = Field(default=85, ge=10, le=100)
+    plan_label: str = Field(default="Muse AI · Gói 2 Tỷ Token", min_length=2, max_length=120)
+
+
+class LlmTestIn(BaseModel):
+    prompt: str = Field(default="", max_length=1000)
+
+
+@router.get("/llm")
+def admin_llm_overview(user=Depends(admin), db: Session = Depends(get_db)):
+    return build_llm_overview(db)
+
+
+@router.put("/llm/quota")
+def admin_llm_set_quota(body: LlmQuotaIn, user=Depends(admin), db: Session = Depends(get_db)):
+    return update_llm_quota(db, body.model_dump())
+
+
+@router.post("/llm/keepalive")
+def admin_llm_keepalive(user=Depends(admin)):
+    return trigger_gateway_keepalive()
+
+
+@router.post("/llm/test")
+def admin_llm_test(body: LlmTestIn, user=Depends(admin)):
+    return run_llm_live_test(body.prompt)
+
+
+# ---------- Live System Studio (n8n Visualizer) ----------
+class LiveSystemRunIn(BaseModel):
+    mode: Literal["live_crawl", "latest_real", "custom"] = "latest_real"
+    source_id: int | None = None
+    custom_text: str | None = Field(default=None, max_length=6000)
+    persist: bool = False
+
+
+@router.get("/live-system/state")
+def admin_live_system_state(user=Depends(admin), db: Session = Depends(get_db)):
+    from .live_system import build_live_system_state
+
+    return build_live_system_state(db, _is_fb_group_source, _is_collector_source)
+
+
+@router.post("/live-system/stream-run")
+def admin_live_system_stream_run(body: LiveSystemRunIn, user=Depends(admin), db: Session = Depends(get_db)):
+    from .live_system import stream_live_execution
+
+    return StreamingResponse(
+        stream_live_execution(
+            db,
+            mode=body.mode,
+            source_id=body.source_id,
+            custom_text=body.custom_text,
+            persist=body.persist,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------- Database của dự án ----------
+@router.get("/database")
+def database_overview(user=Depends(admin), db: Session = Depends(get_db)):
+    return build_database_overview(db, is_fb_group_fn=_is_fb_group_source)
+
+
+@router.post("/database/maintenance")
+def database_maintenance(user=Depends(admin), db: Session = Depends(get_db)):
+    from .worker import reap_stale_running_runs
+
+    return run_database_maintenance(
+        db,
+        archive_fn=archive_expired_listings,
+        reap_fn=reap_stale_running_runs,
+    )
 
 
 # ---------- Catalog ----------
@@ -799,6 +1629,9 @@ def add_school(body: SchoolIn, user=Depends(admin), db: Session = Depends(get_db
     sc = School(**body.model_dump(exclude={"aliases"}), aliases=_clean_words([body.short_name, *body.aliases]))
     db.add(sc)
     db.commit()
+    from .search import invalidate_schools_cache
+
+    invalidate_schools_cache()
     return {"id": sc.id}
 
 
@@ -815,6 +1648,8 @@ def ingest(raw: RawPost, run_id: int | None = None, x_ingest_token: str = Header
                 run.new_count += 1
             elif res["status"] == "duplicate":
                 run.dup_count += 1
+            elif res.get("stage") in ("clean", "scope", "extract"):
+                run.filtered_count = (run.filtered_count or 0) + 1
             else:
                 run.error_count += 1
             db.commit()

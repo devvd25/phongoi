@@ -1,7 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { Check, ChevronRight, List, Map as MapIcon, RefreshCw, Search as SearchIcon, SlidersHorizontal, Sparkles } from "lucide-react";
+import { Check, ChevronRight, List, Map as MapIcon, MessageCircle, Phone, RefreshCw, Search as SearchIcon, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { AISearchBar } from "../components/AISearchBar";
@@ -15,7 +15,7 @@ import { api } from "../lib/api";
 import { shortVnd } from "../lib/format";
 import type { Filters, SearchResult } from "../lib/types";
 
-const DEFAULT: Filters = { districts: [], amenities: [], room_types: [], hide_high_risk: true, sort: "match" };
+const DEFAULT: Filters = { districts: [], amenities: [], room_types: [], has_phone: false, has_zalo: false, hide_high_risk: true, sort: "newest" };
 
 function AIProgress() {
   const steps = [
@@ -44,6 +44,7 @@ function Empty({ filters, onApply }: { filters: Filters; onApply: (f: Filters) =
     if (filters.districts.length) out.push({ label: "Mở rộng ra các khu vực lân cận", f: { ...filters, districts: [] } });
     if (filters.max_distance_km) out.push({ label: `Nới khoảng cách tới ${filters.max_distance_km * 2} km`, f: { ...filters, max_distance_km: filters.max_distance_km * 2 } });
     if (filters.amenities.length) out.push({ label: "Bỏ bớt yêu cầu tiện ích", f: { ...filters, amenities: filters.amenities.slice(0, -1) } });
+    if (filters.has_zalo || filters.has_phone) out.push({ label: "Bao gồm cả phòng liên hệ qua bài gốc", f: { ...filters, has_phone: false, has_zalo: false } });
     return out.slice(0, 3);
   }, [filters]);
   const counts = useQueries({
@@ -104,6 +105,8 @@ export default function Search() {
       else if (r) nf.room_types = f.room_types.filter((x) => x !== r.key);
       else if (chip.startsWith("Từ")) nf.area_min = null;
       else if (chip.endsWith("người")) nf.max_people = null;
+      else if (chip === "Có Zalo") nf.has_zalo = false;
+      else if (chip === "Có SĐT") nf.has_phone = false;
       else nf.keywords = null;
     }
     apply(nf);
@@ -144,6 +147,28 @@ export default function Search() {
               <button onClick={() => setPanel(true)} className="focus-ring inline-flex h-9 items-center gap-2 rounded-full border border-line bg-surface px-4 text-[13px] font-semibold">
                 <SlidersHorizontal className="h-4 w-4" /> Bộ lọc
               </button>
+              <button
+                type="button"
+                onClick={() => apply({ ...f, has_phone: !f.has_phone, ...(f.has_phone ? { has_zalo: false } : {}) })}
+                className={clsx(
+                  "focus-ring inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-semibold transition-colors",
+                  f.has_phone ? "border-primary bg-primary-50 text-primary-700" : "border-line bg-surface hover:border-line-strong",
+                )}
+              >
+                <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Có SĐT</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => apply({ ...f, has_zalo: !f.has_zalo, ...(!f.has_zalo ? { has_phone: true } : {}) })}
+                className={clsx(
+                  "focus-ring inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-semibold transition-colors",
+                  f.has_zalo ? "border-[#0068FF] bg-[#0068FF] text-white" : "border-line bg-surface hover:border-line-strong",
+                )}
+              >
+                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Có Zalo</span>
+              </button>
               {pills.map(([l, a]) => (
                 <button key={l} onClick={() => setPanel(true)} className={clsx("focus-ring hidden h-9 items-center rounded-full border px-4 text-[13px] font-semibold md:inline-flex", a ? "border-primary bg-primary-50 text-primary-700" : "border-line bg-surface")}>
                   {l}
@@ -155,10 +180,10 @@ export default function Search() {
                 <Toggle checked={f.hide_high_risk} onChange={(v) => apply({ ...f, hide_high_risk: v })} label="Ẩn tin rủi ro cao" /> Ẩn tin rủi ro cao
               </label>
               <Select label="" aria-label="Sắp xếp" value={f.sort} onChange={(e) => apply({ ...f, sort: e.target.value as Filters["sort"] })} className="[&>select]:mt-0 [&>select]:h-9 [&>span]:hidden">
-                <option value="match">Sắp xếp: Phù hợp nhất</option>
+                <option value="newest">Sắp xếp: Mới nhất đến cũ</option>
+                <option value="match">Phù hợp nhất</option>
                 <option value="price_asc">Giá thấp đến cao</option>
                 <option value="price_desc">Giá cao đến thấp</option>
-                <option value="newest">Mới đăng</option>
                 <option value="distance">Gần trường nhất</option>
               </Select>
             </div>

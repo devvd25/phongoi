@@ -90,7 +90,7 @@ function HeroVisual({ card, median }: { card?: L; median: number }) {
 
 export default function Home() {
   const nav = useNavigate();
-  const { data } = useQuery<HomeResponse>({ queryKey: ["home"], queryFn: () => api("/home") });
+  const { data, isLoading } = useQuery<HomeResponse>({ queryKey: ["home"], queryFn: () => api("/home") });
   const featured: L[] = data?.featured ?? [];
   const districts = data?.districts ?? [];
   const lc = districts.find((d) => d.district === "Liên Chiểu");
@@ -175,8 +175,8 @@ export default function Home() {
           icon={Sparkles}
           tone="text-violet"
           title={`Phòng hợp với bạn quanh ${data?.school ?? "Bách khoa ĐN"}`}
-          sub="Xếp hạng theo ngân sách, khoảng cách tới trường và tiện ích. Tin nào cũng kèm lý do vì sao được gợi ý."
-          action={<Button variant="secondary" to="/tim-kiem?q=gần Bách khoa dưới 2,8 triệu" iconRight={<ArrowRight className="h-4 w-4" />}>Xem tất cả {num(data?.active_listings)} phòng</Button>}
+          sub="Ưu tiên hiển thị từ tin mới nhất đến cũ nhất, kết hợp chấm điểm ngân sách, khoảng cách tới trường và tiện ích."
+          action={<Button variant="secondary" to="/tim-kiem" iconRight={<ArrowRight className="h-4 w-4" />}>Xem tất cả {num(data?.active_listings)} phòng</Button>}
         />
         <div className="mt-6 flex flex-wrap gap-2">
           {["Dưới 2 triệu", "Có gác lửng", "Cách trường dưới 2 km", "Giờ giấc tự do", "Cho nuôi thú cưng", "Có chỗ để xe"].map((c) => (
@@ -184,8 +184,23 @@ export default function Home() {
           ))}
         </div>
         <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-          {featured.length ? featured.map((l, i) => <ListingCard key={l.id} l={l} i={i} />) : Array.from({ length: 4 }, (_, i) => <ListingCardSkeleton key={i} />)}
+          {isLoading
+            ? Array.from({ length: 12 }, (_, i) => <ListingCardSkeleton key={i} />)
+            : featured.length
+              ? featured.map((l, i) => <ListingCard key={l.id} l={l} i={i} />)
+              : (
+                <div className="col-span-full rounded-xl border border-line bg-surface p-8 text-center text-sm text-ink-2">
+                  Chưa có phòng khớp bộ lọc hiện tại — thử bấm <strong>Xem tất cả {num(data?.active_listings)} phòng</strong> để mở rộng tiêu chí.
+                </div>
+              )}
         </div>
+        {featured.length > 0 ? (
+          <div className="mt-8 flex justify-center">
+            <Button variant="secondary" size="l" to="/tim-kiem" iconRight={<ArrowRight className="h-4 w-4" />}>
+              Khám phá thêm {num(data?.active_listings)} phòng mới cập nhật
+            </Button>
+          </div>
+        ) : null}
       </section>
 
       {/* An toàn */}

@@ -21,10 +21,13 @@ const LStats = lazy(() => import("./pages/landlord/Stats"));
 const LProfile = lazy(() => import("./pages/landlord/Profile"));
 const AOverview = lazy(() => import("./pages/admin/Overview"));
 const ASources = lazy(() => import("./pages/admin/Sources"));
+const AFbGroups = lazy(() => import("./pages/admin/FbGroupsDashboard"));
 const APipeline = lazy(() => import("./pages/admin/Pipeline"));
+const ALiveSystem = lazy(() => import("./pages/admin/LiveSystem"));
 const AModeration = lazy(() => import("./pages/admin/Moderation"));
 const AReports = lazy(() => import("./pages/admin/Reports"));
-const AAICost = lazy(() => import("./pages/admin/AICost"));
+const ADatabase = lazy(() => import("./pages/admin/Database"));
+const ALlmManager = lazy(() => import("./pages/admin/LlmManager"));
 const ACatalog = lazy(() => import("./pages/admin/Catalog"));
 
 function Require({ roles, children }: { roles?: Role[]; children: ReactNode }) {
@@ -59,10 +62,14 @@ export default function App() {
         <Route path="/chu-tro/ho-so" element={<Require roles={["landlord", "admin"]}><LProfile /></Require>} />
         <Route path="/admin" element={<Require roles={["admin"]}><AOverview /></Require>} />
         <Route path="/admin/nguon" element={<Require roles={["admin"]}><ASources /></Require>} />
+        <Route path="/admin/fb-groups" element={<Require roles={["admin"]}><AFbGroups /></Require>} />
         <Route path="/admin/pipeline" element={<Require roles={["admin"]}><APipeline /></Require>} />
+        <Route path="/admin/live-system" element={<Require roles={["admin"]}><ALiveSystem /></Require>} />
         <Route path="/admin/kiem-duyet" element={<Require roles={["admin"]}><AModeration /></Require>} />
         <Route path="/admin/bao-cao" element={<Require roles={["admin"]}><AReports /></Require>} />
-        <Route path="/admin/chi-phi-ai" element={<Require roles={["admin"]}><AAICost /></Require>} />
+        <Route path="/admin/database" element={<Require roles={["admin"]}><ADatabase /></Require>} />
+        <Route path="/admin/llm" element={<Require roles={["admin"]}><ALlmManager /></Require>} />
+        <Route path="/admin/chi-phi-ai" element={<Navigate to="/admin/database" replace />} />
         <Route path="/admin/danh-muc" element={<Require roles={["admin"]}><ACatalog /></Require>} />
         <Route path="*" element={<NotFound />} />
       </Routes>

@@ -195,8 +195,13 @@ def test_ensure_alembic_stamps_legacy_create_all_db(tmp_path):
     with legacy_engine.connect() as conn:
         rev = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()
         cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(crawl_sources)")}
-    assert rev == "8b6c5a2f4d01"
+        run_cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(crawl_runs)")}
+    from alembic.script import ScriptDirectory
+
+    expected_head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert rev == expected_head
     assert "profile_id" in cols
+    assert "filtered_count" in run_cols
 
 
 def test_bootstrap_skips_orphan_foreign_keys_during_sqlite_migration(tmp_path):

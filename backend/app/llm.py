@@ -7,6 +7,7 @@
 
 import json
 import logging
+import re
 import time
 
 import httpx
@@ -107,6 +108,25 @@ def record_usage(task: str, model: str, tokens: int, calls: int = 1) -> None:
         db.close()
 
 
+def _parse_json_object(raw: str) -> dict:
+    s = (raw or "").strip()
+    if s.startswith("{"):
+        obj = json.loads(s)
+        if isinstance(obj, dict):
+            return obj
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", s, flags=re.DOTALL | re.IGNORECASE)
+    if m:
+        obj = json.loads(m.group(1))
+        if isinstance(obj, dict):
+            return obj
+    idx = s.find("{")
+    if idx != -1:
+        obj, _ = json.JSONDecoder().raw_decode(s[idx:])
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError("LLM response does not contain a valid JSON object")
+
+
 def chat_json(system: str, user: str, task: str, schema: dict | None = None) -> dict | None:
     if not llm_available():
         return None
@@ -169,7 +189,7 @@ def chat_json(system: str, user: str, task: str, schema: dict | None = None) -> 
                     "response_format": {"type": "json_object"},
                     "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 },
-                timeout=20,
+                timeout=35,
             )
             if r.status_code == 429:
                 rotator.mark_rate_limited(key, cooldown_sec=60)
@@ -177,9 +197,9 @@ def chat_json(system: str, user: str, task: str, schema: dict | None = None) -> 
             r.raise_for_status()
             data = r.json()
             text = data["choices"][0]["message"]["content"]
-            tokens = data.get("usage", {}).get("total_tokens", 0)
-            record_usage(task, model_name(), int(tokens))
-            return json.loads(text)
+            tokens = int(data.get("usage", {}).get("total_tokens") or max(1, (len(system) + len(user) + len(text)) // 4))
+            record_usage(task, model_name(), tokens)
+            return _parse_json_object(text)
         return None
     except Exception as exc:
         log.warning("LLM lỗi (%s), chuyển sang ML CPU + bộ phân tích luật", exc)

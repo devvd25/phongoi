@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Globe, Play, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Globe, OctagonX, Play, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Sparkles, Trash2, Upload } from "lucide-react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Dialog } from "../../components/Dialog";
 import { DashboardLayout, Table } from "../../components/Dashboard";
@@ -183,12 +183,14 @@ export default function AdminSources() {
   const initialTab = searchParams.get("tab") === "fb_group" ? "fb_group" : "website";
   const [activeGroup, setActiveGroup] = useState<"website" | "fb_group">(initialTab);
   const { data } = useQuery<Source[]>({ queryKey: ["ad-src"], queryFn: () => api("/admin/sources") });
-  const [selId, setSelId] = useState<number | null>(null);
+  const [selId, setSelId] = useState<number | null>(() => Number(searchParams.get("source")) || null);
   const [adding, setAdding] = useState(false);
   const [cookieOpen, setCookieOpen] = useState(false);
   const [cookieLabel, setCookieLabel] = useState("");
   const [cookieProxy, setCookieProxy] = useState("");
   const [cookieInput, setCookieInput] = useState("");
+  const [cookieFileName, setCookieFileName] = useState("");
+  const cookieFileRef = useRef<HTMLInputElement>(null);
   const [approving, setApproving] = useState(false);
   const [approval, setApproval] = useState({ terms_url: "", robots_url: "", notes: "" });
   const [query, setQuery] = useState("");
@@ -273,10 +275,36 @@ export default function AdminSources() {
       setCookieLabel("");
       setCookieProxy("");
       setCookieInput("");
+      setCookieFileName("");
       qc.invalidateQueries({ queryKey: ["fb-cookie"] });
     },
     onError: (e) => toast(messageOf(e), "danger"),
   });
+  const handleCookieFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 512 * 1024) {
+        toast("File Cookie quá lớn (tối đa 512 KB)", "danger");
+        return;
+      }
+      const text = (await file.text()).trim();
+      if (!text) {
+        toast("File Cookie đang rỗng", "danger");
+        return;
+      }
+      setCookieInput(text);
+      setCookieFileName(file.name);
+      if (!cookieLabel.trim()) {
+        setCookieLabel(file.name.replace(/\.(json|txt)$/i, ""));
+      }
+      toast(`Đã đọc file ${file.name} — bấm Thêm Tài Khoản & Check Live để lưu`, "success");
+    } catch {
+      toast("Không thể đọc file Cookie", "danger");
+    } finally {
+      e.target.value = "";
+    }
+  };
   const checkLive = useMutation<FbCookieStatus, Error, string | undefined>({
     mutationFn: (account_id) => api("/admin/fb-cookie/check", { method: "POST", body: { account_id: account_id ?? null } }),
     onSuccess: (res) => {
@@ -302,6 +330,26 @@ export default function AdminSources() {
     onError: (e) => toast(messageOf(e), "danger"),
   });
 
+  const stopAll = useMutation<{ stopped_sources: number; aborted_runs: number; purged_queue: number }, Error>({
+    mutationFn: () => api("/admin/sources/stop-all", { method: "POST", body: { scope: "all" } }),
+    onSuccess: (res) => {
+      toast(`Đã ngừng thu thập ${res.stopped_sources} nguồn (xóa ${res.purged_queue} hàng đợi)`, "info");
+      qc.invalidateQueries();
+    },
+    onError: (e) => toast(messageOf(e), "danger"),
+  });
+
+  const resumeAll = useMutation<{ restored_count: number }, Error>({
+    mutationFn: () => api("/admin/sources/resume-all", { method: "POST", body: { scope: "all" } }),
+    onSuccess: (res) => {
+      toast(`Đã bật lại ${res.restored_count} nguồn thu thập tự động`, "success");
+      qc.invalidateQueries();
+    },
+    onError: (e) => toast(messageOf(e), "danger"),
+  });
+
+  const activeCollectorCount = (data ?? []).filter((s) => (s.enabled || s.status === "running") && s.kind !== "internal" && s.kind !== "sample" && s.kind !== "manual").length;
+
   const switchTab = (tab: "website" | "fb_group") => {
     setActiveGroup(tab);
     setSearchParams({ tab });
@@ -311,6 +359,26 @@ export default function AdminSources() {
 
   const addBtn = (
     <div className="flex flex-wrap gap-2">
+      {activeCollectorCount > 0 ? (
+        <Button
+          variant="secondary"
+          className="border-danger/40 bg-danger-50 text-danger hover:border-danger hover:bg-danger/15"
+          icon={<OctagonX className="h-4 w-4" aria-hidden="true" />}
+          loading={stopAll.isPending}
+          onClick={() => stopAll.mutate()}
+        >
+          Ngừng tất cả nguồn
+        </Button>
+      ) : (
+        <Button
+          variant="secondary"
+          icon={<RotateCcw className="h-4 w-4" aria-hidden="true" />}
+          loading={resumeAll.isPending}
+          onClick={() => resumeAll.mutate()}
+        >
+          Bật lại tất cả nguồn
+        </Button>
+      )}
       <Button variant="secondary" icon={<Sparkles className="h-4 w-4 text-violet" aria-hidden="true" />} onClick={() => setCookieOpen(true)}>
         {fbCookie?.total_accounts
           ? `Dàn Cookie FB (${fbCookie.live_count}/${fbCookie.total_accounts} LIVE)`
@@ -414,13 +482,35 @@ export default function AdminSources() {
             placeholder="ip:port:user:pass hoặc http://user:pass@ip:port"
           />
         </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={cookieFileRef}
+              type="file"
+              accept=".json,.txt,application/json,text/plain"
+              aria-label="Chọn file Cookie Facebook"
+              className="sr-only"
+              onChange={handleCookieFile}
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              icon={<Upload className="h-4 w-4" aria-hidden="true" />}
+              onClick={() => cookieFileRef.current?.click()}
+            >
+              Nhập file Cookie (.json / .txt)
+            </Button>
+            {cookieFileName && <Badge tone="Info">{cookieFileName}</Badge>}
+          </div>
+          <span className="text-[11px] text-ink-3">Hỗ trợ JSON Cookie-Editor, Netscape .txt hoặc chuỗi header</span>
+        </div>
         <TextArea
-          label="Nội dung Cookie Facebook (JSON Cookie-Editor hoặc chuỗi c_user=...; xs=...)"
+          label="Nội dung Cookie Facebook (JSON Cookie-Editor, Netscape .txt hoặc chuỗi c_user=...; xs=...)"
           required
           minLength={10}
           value={cookieInput}
           onChange={(e) => setCookieInput(e.target.value)}
-          placeholder={'Dán JSON từ Cookie-Editor hoặc chuỗi c_user=1000...; xs=45%3A...; datr=...'}
+          placeholder={'Dán nội dung hoặc bấm "Nhập file Cookie (.json / .txt)" ở trên...'}
         />
       </Dialog>
       <Dialog open={approving} onClose={() => setApproving(false)} onSubmit={() => approve.mutate()} busy={approve.isPending} title="Phê duyệt nguồn thu thập" sub="Lưu bằng chứng đã kiểm tra quyền sử dụng dữ liệu. Phê duyệt không tự động bật nguồn." submitLabel="Xác nhận phê duyệt">
@@ -560,16 +650,19 @@ export default function AdminSources() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-semibold text-sm text-ink">Cơ chế vận hành AI Bot Facebook Group Đà Nẵng 24/7:</div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone={fbCookie?.live_count ? "Success" : fbCookie?.total_accounts ? "Info" : "Warning"} dot>
+                    <Badge tone={fbCookie?.live_count ? "Success" : "Info"} dot>
                       {fbCookie?.total_accounts
                         ? `${fbCookie.live_count}/${fbCookie.total_accounts} Cookie LIVE · Xoay vòng tự động`
-                        : "Chưa gắn Cookie FB · Đang chạy dữ liệu dự phòng"}
+                        : "Chưa gắn Cookie FB · Đang dùng Chế độ Công khai (Guest)"}
                     </Badge>
                     {!!fbCookie?.total_accounts && (
                       <Button variant="secondary" loading={checkLive.isPending} onClick={() => checkLive.mutate(undefined)}>
                         Check Live
                       </Button>
                     )}
+                    <Button variant="secondary" to="/admin/fb-groups">
+                      Dashboard Group theo Cookie
+                    </Button>
                     <Button variant="secondary" onClick={() => setCookieOpen(true)}>
                       Quản lý Cookie + Proxy ({fbCookie?.total_accounts ?? 0})
                     </Button>

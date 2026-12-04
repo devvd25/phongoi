@@ -4,16 +4,21 @@ import { Badge, Bar, Card, Chip, Spinner, StatCard, type Tone } from "../../comp
 import { api } from "../../lib/api";
 import { timeAgo } from "../../lib/format";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
-type ReportItem = { id: number; code: string; listing_title: string; reason: string; reporter: string; status: string; created_at: string };
+type ReportItem = { id: number; code: string; listing_id: number; listing_title: string; reason: string; reporter: string; status: string; created_at: string };
 type ReportsResponse = { kpis: { total: number; new: number; processing: number; confirmed: number; confirmed_rate: number; avg_hours: number }; items: ReportItem[]; by_reason: { reason: string; share: number }[] };
 type ReportPatch = { id: number; s: string };
 const ST: Record<string, [string, Tone]> = { new: ["Mới", "Danger"], processing: ["Đang xử lý", "Warning"], resolved: ["Đã xử lý", "Success"], rejected: ["Bác bỏ", "Neutral"] };
 
 export default function AdminReports() {
   const qc = useQueryClient();
-  const [status, setStatus] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [status, setStatusState] = useState(() => searchParams.get("status") ?? "");
+  const setStatus = (s: string) => {
+    setStatusState(s);
+    setSearchParams(s ? { status: s } : {}, { replace: true });
+  };
   const { data } = useQuery<ReportsResponse>({ queryKey: ["ad-rep", status], queryFn: () => api(`/admin/reports${status ? `?status=${status}` : ""}`) });
   const patch = useMutation({ mutationFn: ({ id, s }: ReportPatch) => api(`/admin/reports/${id}`, { method: "PATCH", body: { status: s } }), onSuccess: () => qc.invalidateQueries({ queryKey: ["ad-rep"] }) });
   if (!data) return <DashboardLayout role="admin" title="Báo cáo vi phạm"><Spinner /></DashboardLayout>;
@@ -36,7 +41,7 @@ export default function AdminReports() {
             {data.items.map((r) => (
               <tr key={r.id}>
                 <td className="px-4 py-3 font-semibold">{r.code}</td>
-                <td className="max-w-[260px] truncate px-4"><Link to="/admin/kiem-duyet" className="hover:text-primary">{r.listing_title}</Link></td>
+                <td className="max-w-[260px] truncate px-4"><Link to={`/admin/kiem-duyet?tab=reports&listing=${r.listing_id}`} className="hover:text-primary">{r.listing_title}</Link></td>
                 <td className="px-4 text-ink-2">{r.reason}</td>
                 <td className="px-4 text-xs text-ink-3">{r.reporter}</td>
                 <td className="px-4">

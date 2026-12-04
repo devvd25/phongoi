@@ -17,7 +17,7 @@ from .money import short_vnd
 
 PREMIUM = {"may_lanh", "noi_that", "wc_rieng", "ban_cong", "may_giat", "van_tay"}
 APARTMENT_TYPES = {"studio", "can_ho_mini", "nha_nguyen_can"}
-_cache: dict = {"t": 0.0, "stats": None}
+_cache: dict = {"t": 0.0, "stats": None, "city_t": 0.0, "city_median": None, "trend_t": 0.0, "trend_months": 0, "trend": None}
 _model = {"loaded": False, "pipe": None}
 
 
@@ -97,13 +97,19 @@ def segmented_district_stats(db: Session, district: str, room_type: str, price: 
 
 
 def city_median(db: Session) -> int:
+    if _cache["city_median"] is not None and time.time() - _cache["city_t"] < 120:
+        return int(_cache["city_median"])
     prices = [p for (p,) in db.query(Listing.price).filter(Listing.status == "active", Listing.price <= 5_500_000).all()]
     if not prices:
         prices = [p for (p,) in db.query(Listing.price).filter(Listing.status == "active").all()]
-    return int(median(prices)) if prices else 2_400_000
+    med = int(median(prices)) if prices else 2_400_000
+    _cache.update(city_t=time.time(), city_median=med)
+    return med
 
 
 def price_trend(db: Session, months: int = 12) -> list[dict]:
+    if _cache["trend"] is not None and _cache["trend_months"] == months and time.time() - _cache["trend_t"] < 120:
+        return _cache["trend"]
     now = utcnow()
     rows = db.query(Listing.price, Listing.posted_at).filter(Listing.status != "hidden").all()
     out = []
@@ -114,6 +120,7 @@ def price_trend(db: Session, months: int = 12) -> list[dict]:
             y -= 1
         vals = [p for p, t in rows if t.year == y and t.month == m]
         out.append({"label": f"T{m}", "year": y, "month": m, "median": int(median(vals)) if vals else None, "count": len(vals)})
+    _cache.update(trend_t=time.time(), trend_months=months, trend=out)
     return out
 
 

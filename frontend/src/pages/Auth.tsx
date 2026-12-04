@@ -173,7 +173,7 @@ export default function Auth({ mode }: { mode: "login" | "register" | "forgot" |
               <Button full size="l" type="submit" loading={busy}>{mode === "login" ? "Đăng nhập" : "Tạo tài khoản"}</Button>
               <p className="text-center text-sm text-ink-2">
                 {mode === "login" ? "Chưa có tài khoản? " : "Đã có tài khoản? "}
-                <Link to={mode === "login" ? "/dang-ky" : "/dang-nhap"} className="font-semibold text-primary-700">{mode === "login" ? "Đăng ký miễn phí" : "Đăng nhập"}</Link>
+                <Link to={`${mode === "login" ? "/dang-ky" : "/dang-nhap"}${params.get("next") ? `?next=${encodeURIComponent(params.get("next")!)}` : ""}`} className="font-semibold text-primary-700">{mode === "login" ? "Đăng ký miễn phí" : "Đăng nhập"}</Link>
               </p>
             </>
           )}

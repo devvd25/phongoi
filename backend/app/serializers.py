@@ -129,4 +129,7 @@ def card(listing: Listing, m: dict | None = None, stats: dict | None = None) -> 
         "match_breakdown": m["breakdown"] if m else None,
         "reasons": m["reasons"] if m else [],
         "distance_km": m["distance_km"] if m else None,
+        "has_phone": bool(listing.contact_phone),
+        "has_zalo": bool(listing.has_zalo),
+        "zalo_status": listing.zalo_status or "none",
     }

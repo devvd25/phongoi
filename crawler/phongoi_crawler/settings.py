@@ -13,6 +13,11 @@ AUTOTHROTTLE_START_DELAY = 2
 AUTOTHROTTLE_MAX_DELAY = 20
 HTTPCACHE_ENABLED = False
 FEED_EXPORT_ENCODING = "utf-8"
+RETRY_ENABLED = True
+RETRY_TIMES = 2
+RETRY_HTTP_CODES = [429, 500, 502, 503, 504]
+DOWNLOAD_TIMEOUT = 25
+PLAYWRIGHT_DEFAULT_NAVIGATION_TIMEOUT = 25000
 
 # Validate every scheduled request, including links and redirect targets, to
 # prevent DNS rebinding/redirects from turning the crawler into an SSRF proxy.

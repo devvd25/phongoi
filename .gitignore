@@ -28,6 +28,7 @@ test-results/
 *.db
 *.sqlite
 *.sqlite3
+data/
 backend/uploads/
 cookies/*
 !cookies/README.md

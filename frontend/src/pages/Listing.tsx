@@ -2,11 +2,11 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  ArrowRight, BarChart3, Check, ChevronRight, Clock, ExternalLink, Flag, Globe, GraduationCap, House, ImageIcon, Info, MapPin, Maximize2, Share2,
+  ArrowRight, BarChart3, Check, ChevronRight, Clock, Copy, ExternalLink, Flag, Globe, GraduationCap, House, ImageIcon, Info, Lock, MapPin, Maximize2, Phone, PhoneCall, Share2,
   ShieldAlert, ShieldCheck, Sparkles, Users, X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useCatalog } from "../components/FilterPanel";
 import { StudentLayout } from "../components/Layout";
 import { ListingCard, RoomPhoto, SaveButton } from "../components/ListingCard";
@@ -14,6 +14,12 @@ import { MapView } from "../components/MapView";
 import { Badge, Bar, Button, Card, Checkbox, IconBox, Spinner, TextArea, useToast } from "../components/ui";
 import { api } from "../lib/api";
 import { fullVnd, riskLabel, riskTone, shortVnd, timeAgo, tr } from "../lib/format";
+
+const zaloIcon = (
+  <svg viewBox="0 0 24 24" className="h-[18px] w-[18px] shrink-0 fill-current" aria-hidden="true">
+    <path d="M12 2C6.477 2 2 6.145 2 11.258c0 2.91 1.453 5.507 3.727 7.21V22l3.44-1.89c.907.252 1.868.39 2.833.39 5.523 0 10-4.145 10-9.242C22 6.145 17.523 2 12 2zm4.83 12.43h-3.82a.62.62 0 0 1-.49-1.003l2.69-3.447h-2.44a.62.62 0 1 1 0-1.24h3.62a.62.62 0 0 1 .49 1.003l-2.69 3.447h2.64a.62.62 0 1 1 0 1.24zM9.25 14.43a.62.62 0 0 1-.62-.62V9.36a.62.62 0 1 1 1.24 0v4.45c0 .342-.278.62-.62.62z" />
+  </svg>
+);
 
 function PriceRange({ price, a }: { price: number; a: any }) {
   const lo = Math.min(a.p25 * 0.75, price * 0.9);
@@ -89,12 +95,17 @@ function ReportDialog({ id, title, price, image, onClose }: { id: number; title:
 
 export default function Listing() {
   const { id } = useParams();
+  const nav = useNavigate();
   const { data: d, isLoading, isError } = useQuery<any>({ queryKey: ["listing", id], queryFn: () => api(`/listings/${id}`) });
   const { data: cat } = useCatalog();
   const [report, setReport] = useState(false);
   const [gallery, setGallery] = useState<number | null>(null);
+  const [phoneRevealed, setPhoneRevealed] = useState(false);
+  const [copiedPhone, setCopiedPhone] = useState(false);
   const toast = useToast();
   useEffect(() => {
+    setPhoneRevealed(false);
+    setCopiedPhone(false);
     if (id) api(`/listings/${id}/event`, { body: { kind: "view" } }).catch(() => {});
   }, [id]);
 
@@ -126,6 +137,34 @@ export default function Listing() {
   const similarList: any[] = Array.isArray(d.similar) ? d.similar : [];
   const original = sourcesList.find((s: any) => s.url)?.url;
   const contact = () => api(`/listings/${d.id}/event`, { body: { kind: "contact" } }).catch(() => {});
+  const hasDirectContact = Boolean(d.has_phone || d.has_zalo);
+  const contactLocked = Boolean(d.contact_locked);
+  const contactPerson = d.contact_name || d.owner?.name || "Chủ trọ / Người đăng";
+  const formattedPhone = d.contact_phone_formatted || d.contact_phone || "";
+  const requireLoginForContact = (channel: "phone" | "zalo") => {
+    toast(
+      channel === "zalo"
+        ? "Đăng nhập miễn phí để nhắn Zalo trực tiếp với chủ trọ"
+        : "Đăng nhập miễn phí để xem đầy đủ số điện thoại chủ trọ",
+      "info",
+    );
+    nav(`/dang-nhap?next=${encodeURIComponent(`/phong/${d.id}`)}`);
+  };
+  const handleRevealPhone = () => {
+    if (contactLocked) {
+      requireLoginForContact("phone");
+      return;
+    }
+    setPhoneRevealed(true);
+    contact();
+  };
+  const handleCopyPhone = () => {
+    if (!d.contact_phone) return;
+    navigator.clipboard?.writeText(d.contact_phone);
+    setCopiedPhone(true);
+    toast(`Đã sao chép số điện thoại: ${formattedPhone}`, "info");
+    setTimeout(() => setCopiedPhone(false), 2000);
+  };
   const facts = [
     [Maximize2, "Diện tích", d.area ? `${d.area} m²` : "—"],
     [Users, "Số người", d.max_people ? `Tối đa ${d.max_people}` : "—"],
@@ -264,7 +303,13 @@ export default function Listing() {
 
             <Card>
               <h2 className="text-h3">Bài đăng gốc</h2>
-              <p className="mt-1 text-sm text-ink-2">Tin này được gộp từ {d.source_count} bài đăng. Phòng Ơi không lưu số điện thoại, bạn liên hệ chủ trọ tại bài gốc.</p>
+              <p className="mt-1 text-sm text-ink-2">
+                {d.has_phone && d.has_zalo
+                  ? `Tin này được tổng hợp từ ${d.source_count} nguồn. Bạn có thể gọi điện, nhắn Zalo trực tiếp ở khung bên cạnh hoặc đối chiếu tại bài đăng gốc.`
+                  : d.has_phone
+                    ? `Tin này được tổng hợp từ ${d.source_count} nguồn. Bạn có thể gọi điện trực tiếp ở khung bên cạnh hoặc đối chiếu tại bài đăng gốc.`
+                    : `Tin này được tổng hợp từ ${d.source_count} bài đăng. Bài gốc không công khai SĐT, bạn vui lòng mở bài đăng gốc để nhắn tin với chủ trọ.`}
+              </p>
               <div className="mt-4 space-y-3">
                 {sourcesList.map((s: any, i: number) => (
                   <a key={i} href={s.url || undefined} target="_blank" rel="noopener noreferrer" onClick={contact} className="flex items-center gap-3 rounded-md border border-line px-4 py-3 transition hover:border-primary">
@@ -289,8 +334,90 @@ export default function Listing() {
                 </div>
                 {reasonsList.map((r: string) => <div key={r} className="flex items-center gap-2 text-sm"><Check className="h-4 w-4 text-success" /> {r}</div>)}
               </div>
-              <Button full size="l" href={original} onClick={contact} iconRight={<ArrowRight className="h-4 w-4" />}>Xem bài đăng gốc</Button>
-              <Button full size="l" variant="secondary" to="/da-luu">Lưu vào danh sách so sánh</Button>
+
+              {hasDirectContact ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-muted/60 px-3.5 py-2.5">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-ink">{contactPerson}</div>
+                      <div className="flex items-center gap-1.5 text-xs text-ink-2">
+                        {contactLocked ? (
+                          <>
+                            <Lock className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                            <span>{d.phone_masked || "Đăng nhập để mở khóa SĐT"}</span>
+                          </>
+                        ) : (
+                          <span>{phoneRevealed && formattedPhone ? formattedPhone : d.phone_masked || "Sẵn sàng liên hệ trực tiếp"}</span>
+                        )}
+                      </div>
+                    </div>
+                    {d.zalo_status === "confirmed" && <Badge tone="Success">Đã xác nhận Zalo</Badge>}
+                  </div>
+
+                  {d.has_phone && (
+                    phoneRevealed && !contactLocked && d.contact_phone ? (
+                      <div className="flex gap-2">
+                        <a
+                          href={`tel:${d.contact_phone}`}
+                          onClick={contact}
+                          className="focus-ring inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-md bg-primary px-4 text-[15px] font-semibold text-on-primary shadow-sm transition hover:opacity-95"
+                        >
+                          <PhoneCall className="h-4 w-4" aria-hidden="true" />
+                          <span>{formattedPhone}</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={handleCopyPhone}
+                          aria-label="Sao chép số điện thoại"
+                          className="focus-ring inline-flex h-12 items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-3.5 text-sm font-semibold text-ink transition hover:border-primary hover:text-primary"
+                        >
+                          {copiedPhone ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
+                          <span>{copiedPhone ? "Đã chép" : "Sao chép"}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <Button full size="l" onClick={handleRevealPhone} icon={<Phone className="h-4 w-4" />}>
+                        Liên hệ ngay{d.phone_masked ? ` · ${d.phone_masked}` : ""}
+                      </Button>
+                    )
+                  )}
+
+                  {d.has_zalo && (
+                    contactLocked || !d.zalo_url ? (
+                      <button
+                        type="button"
+                        onClick={() => requireLoginForContact("zalo")}
+                        className="focus-ring inline-flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#0068FF] px-6 text-[15px] font-semibold text-white transition hover:bg-[#0057D9]"
+                      >
+                        {zaloIcon}
+                        <span>Nhắn Zalo</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={d.zalo_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={contact}
+                        className="focus-ring inline-flex h-12 w-full items-center justify-center gap-2 rounded-md bg-[#0068FF] px-6 text-[15px] font-semibold text-white transition hover:bg-[#0057D9]"
+                      >
+                        {zaloIcon}
+                        <span>Nhắn Zalo</span>
+                      </a>
+                    )
+                  )}
+
+                  {original && (
+                    <Button full size="m" variant="ghost" href={original} onClick={contact} iconRight={<ExternalLink className="h-4 w-4" />}>
+                      Xem bài đăng gốc
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <Button full size="l" href={original} onClick={contact} iconRight={<ArrowRight className="h-4 w-4" />}>Xem bài đăng gốc</Button>
+                  <Button full size="l" variant="secondary" to="/da-luu">Lưu vào danh sách so sánh</Button>
+                </>
+              )}
               <p className="text-xs text-ink-3">Phòng Ơi không thu phí và không làm trung gian. Hãy xem phòng trực tiếp trước khi đặt cọc.</p>
             </Card>
             <Card pad="p-5" className="space-y-3">
@@ -325,9 +452,61 @@ export default function Listing() {
       </div>
 
       {/* Thanh dưới trên mobile */}
-      <div className="fixed inset-x-0 bottom-[68px] z-30 flex items-center gap-3 border-t border-line bg-surface px-4 py-3 shadow-lg lg:hidden">
-        <div className="flex-1"><div className="text-h4 text-primary-700">{fullVnd(d.price)}</div><div className="caption">/tháng · cọc {d.deposit_months ?? 1} tháng</div></div>
-        <Button href={original} onClick={contact} iconRight={<ArrowRight className="h-4 w-4" />}>Xem bài gốc</Button>
+      <div className="fixed inset-x-0 bottom-[68px] z-30 flex items-center gap-2.5 border-t border-line bg-surface px-4 py-3 shadow-lg lg:hidden">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-h4 text-primary-700">{fullVnd(d.price)}</div>
+          <div className="caption truncate">/tháng · cọc {d.deposit_months ?? 1} tháng</div>
+        </div>
+        {hasDirectContact ? (
+          <div className="flex shrink-0 items-center gap-2">
+            {d.has_phone && (
+              phoneRevealed && !contactLocked && d.contact_phone ? (
+                <a
+                  href={`tel:${d.contact_phone}`}
+                  onClick={contact}
+                  className="focus-ring inline-flex h-11 items-center justify-center gap-1.5 rounded-md bg-primary px-3.5 text-sm font-semibold text-on-primary"
+                >
+                  <PhoneCall className="h-4 w-4" aria-hidden="true" />
+                  <span>{formattedPhone}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRevealPhone}
+                  className="focus-ring inline-flex h-11 items-center justify-center gap-1.5 rounded-md bg-primary px-3.5 text-sm font-semibold text-on-primary"
+                >
+                  <Phone className="h-4 w-4" aria-hidden="true" />
+                  <span>Liên hệ ngay</span>
+                </button>
+              )
+            )}
+            {d.has_zalo && (
+              contactLocked || !d.zalo_url ? (
+                <button
+                  type="button"
+                  onClick={() => requireLoginForContact("zalo")}
+                  className="focus-ring inline-flex h-11 items-center justify-center gap-1.5 rounded-md bg-[#0068FF] px-3.5 text-sm font-semibold text-white"
+                >
+                  {zaloIcon}
+                  <span>Nhắn Zalo</span>
+                </button>
+              ) : (
+                <a
+                  href={d.zalo_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={contact}
+                  className="focus-ring inline-flex h-11 items-center justify-center gap-1.5 rounded-md bg-[#0068FF] px-3.5 text-sm font-semibold text-white"
+                >
+                  {zaloIcon}
+                  <span>Nhắn Zalo</span>
+                </a>
+              )
+            )}
+          </div>
+        ) : (
+          <Button href={original} onClick={contact} iconRight={<ArrowRight className="h-4 w-4" />}>Xem bài gốc</Button>
+        )}
       </div>
 
       <AnimatePresence>{report && <ReportDialog id={d.id} title={d.title} price={d.price} image={d.image} onClose={() => setReport(false)} />}</AnimatePresence>

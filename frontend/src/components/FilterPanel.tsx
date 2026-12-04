@@ -41,7 +41,7 @@ export function FilterPanel({ open, value, total, onClose, onApply }: { open: bo
             <div className="flex items-center justify-between">
               <h3 className="text-h3">Bộ lọc</h3>
               <div className="flex items-center gap-2">
-                <Button variant="ghost" onClick={() => setF({ ...value, budget_min: null, budget_max: null, districts: [], amenities: [], room_types: [], area_min: null, max_people: null })}>
+                <Button variant="ghost" onClick={() => setF({ ...value, budget_min: null, budget_max: null, districts: [], amenities: [], room_types: [], area_min: null, max_people: null, has_phone: false, has_zalo: false })}>
                   Đặt lại
                 </Button>
                 <button onClick={onClose} aria-label="Đóng" className="rounded-full bg-muted p-2">
@@ -91,12 +91,36 @@ export function FilterPanel({ open, value, total, onClose, onApply }: { open: bo
                 <Field label="Diện tích từ (m²)" inputMode="numeric" defaultValue={f.area_min ? Math.round(f.area_min) : ""} key={`area-${open}`} onChange={(e) => set({ area_min: e.target.value ? Number(e.target.value) : null })} />
                 <Field label="Số người ở" inputMode="numeric" defaultValue={f.max_people ?? ""} key={`ppl-${open}`} onChange={(e) => set({ max_people: e.target.value ? Number(e.target.value) : null })} />
               </div>
-              <div className="flex items-center justify-between rounded-lg bg-muted p-4">
-                <div>
-                  <div className="text-sm font-semibold">Ẩn tin rủi ro cao</div>
-                  <div className="caption">AI tự lọc tin nghi lừa đảo</div>
+              <div className="space-y-3 rounded-lg bg-muted p-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold">Chỉ hiện phòng có SĐT</div>
+                    <div className="caption">Gọi điện liên hệ chủ trọ ngay trên trang</div>
+                  </div>
+                  <Toggle
+                    checked={Boolean(f.has_phone)}
+                    onChange={(v) => set({ has_phone: v, ...(v ? {} : { has_zalo: false }) })}
+                    label="Chỉ hiện phòng có SĐT"
+                  />
                 </div>
-                <Toggle checked={f.hide_high_risk} onChange={(v) => set({ hide_high_risk: v })} label="Ẩn tin rủi ro cao" />
+                <div className="flex items-center justify-between border-t border-line pt-3">
+                  <div>
+                    <div className="text-sm font-semibold">Chỉ hiện phòng có Zalo</div>
+                    <div className="caption">Mở hội thoại nhắn Zalo trực tiếp 1 chạm</div>
+                  </div>
+                  <Toggle
+                    checked={Boolean(f.has_zalo)}
+                    onChange={(v) => set({ has_zalo: v, ...(v ? { has_phone: true } : {}) })}
+                    label="Chỉ hiện phòng có Zalo"
+                  />
+                </div>
+                <div className="flex items-center justify-between border-t border-line pt-3">
+                  <div>
+                    <div className="text-sm font-semibold">Ẩn tin rủi ro cao</div>
+                    <div className="caption">AI tự lọc tin nghi lừa đảo</div>
+                  </div>
+                  <Toggle checked={f.hide_high_risk} onChange={(v) => set({ hide_high_risk: v })} label="Ẩn tin rủi ro cao" />
+                </div>
               </div>
             </div>
             <Button full size="l" className="mt-6" onClick={() => onApply(f)}>

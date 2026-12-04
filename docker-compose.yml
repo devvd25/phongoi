@@ -9,13 +9,15 @@ services:
       POSTGRES_USER: phongoi
       POSTGRES_PASSWORD: phongoi
       POSTGRES_DB: phongoi
-    volumes: [pgdata:/var/lib/postgresql/data]
+    volumes:
+      - ./data/pgdata:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U phongoi -d phongoi"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U phongoi -d phongoi && psql -h 127.0.0.1 -U phongoi -d phongoi -c 'SELECT 1' >/dev/null"]
       interval: 5s
       timeout: 5s
-      retries: 12
+      retries: 18
+      start_period: 40s
 
   redis:
     image: redis:7-alpine
@@ -58,14 +60,15 @@ services:
       REDIS_URL: redis://redis:6379/0
       CRAWLER_DIR: /crawler
       BACKEND_URL: http://api:8000
+      FB_STORAGE_STATE_PATH: /app/cookies/fb-auth.json
       # Ollama chạy trên máy thật (ngoài Docker)
       OLLAMA_URL: http://host.docker.internal:11434
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./crawler:/crawler
-      - ./cookies:/cookies
-      - uploads:/app/uploads
+      - ./cookies:/app/cookies
+      - ./data/uploads:/app/uploads
     ports: ["8000:8000"]
     restart: unless-stopped
     depends_on:
@@ -123,7 +126,5 @@ services:
         condition: service_healthy
 
 volumes:
-  pgdata:
   esdata:
   redisdata:
-  uploads:

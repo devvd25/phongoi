@@ -47,6 +47,9 @@ export interface ListingCard {
   match_breakdown?: Record<string, number> | null;
   reasons: string[];
   distance_km?: number | null;
+  has_phone?: boolean;
+  has_zalo?: boolean;
+  zalo_status?: "confirmed" | "probable" | "none";
 }
 
 export interface Filters {
@@ -60,6 +63,8 @@ export interface Filters {
   room_types: string[];
   max_people?: number | null;
   keywords?: string | null;
+  has_phone?: boolean;
+  has_zalo?: boolean;
   hide_high_risk: boolean;
   sort: "match" | "price_asc" | "price_desc" | "newest" | "distance";
 }

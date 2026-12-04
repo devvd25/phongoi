@@ -1,26 +1,28 @@
 import hashlib
 import secrets
+import time
 from datetime import timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from .catalog import AMENITIES, DISTRICTS, LANDMARKS, REPORT_REASONS, ROOM_TYPES
+from .contact_utils import extract_contact_info, format_phone, mask_phone, redact_phones_for_guest
 from .db import get_db, utcnow
 from .extract import build_ai_insights, build_enriched_ai_summary
 from .geo import haversine_km, travel_text
 from .config import settings
 from .mailer import send_mail
-from .models import CrawlSource, Listing, ListingStat, NeedsProfile, PasswordReset, SavedListing, School, SearchLog, User
+from .models import CrawlSource, Listing, ListingMediaBlob, ListingStat, NeedsProfile, PasswordReset, SavedListing, School, SearchLog, User
 from .notify import notify
 from .pricing import city_median, district_stats, estimate, monthly_cost, price_position, price_trend
 from .query_parser import SearchFilters, chips, parse_query
 from .recommend import match
 from .risk import assess
-from .search import run_search
+from .search import _get_pg_active_snapshot, collect_progressive_cards, get_schools_cached, run_search
 from .security import create_token, current_user, current_user_optional, hash_password, verify_password
 from .serializers import card, normalize_ai_summary
 
@@ -163,31 +165,69 @@ def catalog(db: Session = Depends(get_db)):
     return {
         "amenities": [{"key": a["key"], "label": a["label"]} for a in AMENITIES],
         "districts": list(DISTRICTS),
-        "schools": [{"id": s.id, "name": s.name, "short_name": s.short_name, "district": s.district} for s in db.query(School).all()],
+        "schools": [{"id": s.id, "name": s.name, "short_name": s.short_name, "district": s.district} for s in get_schools_cached(db)],
         "room_types": [{"key": k, "label": v} for k, v in ROOM_TYPES.items()],
         "report_reasons": [{"key": k, "label": v} for k, v in REPORT_REASONS.items()],
     }
 
 
-@router.get("/home")
-def home(db: Session = Depends(get_db), user: User | None = Depends(current_user_optional)):
+_home_cache: dict = {"t": 0.0, "payload": None, "kpis": None}
+
+
+def _get_home_base_kpis(db: Session, is_pg: bool) -> dict:
+    if is_pg and _home_cache["kpis"] is not None and time.time() - _home_cache["t"] < 180:
+        return _home_cache["kpis"]
     week = utcnow() - timedelta(days=7)
     stats = district_stats(db)
-    profile = db.get(NeedsProfile, user.id) if user else None
-    f = filters_from_profile(profile) if profile else SearchFilters(school_id=1, max_distance_km=3, budget_max=2_800_000)
-    featured = run_search(db, f, page_size=4)
-    school = db.get(School, f.school_id) if f.school_id else None
-    return {
-        "active_listings": db.query(func.count(Listing.id)).filter(Listing.status == "active").scalar(),
-        "new_this_week": db.query(func.count(Listing.id)).filter(Listing.posted_at >= week).scalar(),
+    active_cnt, week_cnt, risky_cnt = (
+        db.query(
+            func.coalesce(func.sum(case((Listing.status == "active", 1), else_=0)), 0),
+            func.coalesce(func.sum(case((Listing.posted_at >= week, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((Listing.risk_level == "high", 1), else_=0)), 0),
+        ).one()
+    )
+    kpis = {
+        "active_listings": int(active_cnt or 0),
+        "new_this_week": int(week_cnt or 0),
         "sources": db.query(func.count(CrawlSource.id)).filter(CrawlSource.enabled.is_(True)).scalar(),
-        "hidden_risky": db.query(func.count(Listing.id)).filter(Listing.risk_level == "high").scalar(),
+        "hidden_risky": int(risky_cnt or 0),
         "city_median": city_median(db),
-        "school": school.short_name if school else None,
-        "featured": featured["items"],
         "districts": sorted(stats.values(), key=lambda s: s["median"]),
+    }
+    if is_pg:
+        _home_cache.update(t=time.time(), kpis=kpis)
+    return kpis
+
+
+HOME_FEATURED_LIMIT = 12
+
+
+@router.get("/home")
+def home(db: Session = Depends(get_db), user: User | None = Depends(current_user_optional)):
+    is_pg = getattr(getattr(db.get_bind(), "dialect", None), "name", "") == "postgresql"
+    profile = db.get(NeedsProfile, user.id) if user else None
+    if profile is None and is_pg and _home_cache["payload"] is not None and time.time() - _home_cache["t"] < 180:
+        return _home_cache["payload"]
+
+    kpis = _get_home_base_kpis(db, is_pg)
+    if profile:
+        f = filters_from_profile(profile)
+        f.sort = "newest"
+    else:
+        f = SearchFilters(school_id=1, max_distance_km=4.5, budget_max=3_500_000, sort="newest")
+
+    featured_items, _ = collect_progressive_cards(db, f, limit=HOME_FEATURED_LIMIT)
+    all_schools = get_schools_cached(db)
+    school = next((s for s in all_schools if s.id == f.school_id), None) if f.school_id else None
+    payload = {
+        **kpis,
+        "school": school.short_name if school else None,
+        "featured": featured_items,
         "personalized": bool(profile),
     }
+    if profile is None and is_pg:
+        _home_cache["payload"] = payload
+    return payload
 
 
 # ---------- Search ----------
@@ -221,7 +261,7 @@ def search(body: SearchIn, db: Session = Depends(get_db)):
     if body.query and body.page == 1:
         db.add(SearchLog(query=body.query, filters=f.model_dump(), engine=engine, result_count=res["total"]))
         db.commit()
-    res.update(filters=f.model_dump(), chips=chips(f, db.query(School).all()), parse_engine=engine)
+    res.update(filters=f.model_dump(), chips=chips(f, get_schools_cached(db)), parse_engine=engine)
     return res
 
 
@@ -318,25 +358,33 @@ def listing_detail(listing_id: int, db: Session = Depends(get_db), user: User | 
     stats = district_stats(db)
     profile = db.get(NeedsProfile, user.id) if user else None
     f = filters_from_profile(profile)
-    all_schools = db.query(School).all()
+    all_schools = get_schools_cached(db)
+    schools_by_id = {s.id: s for s in all_schools}
     nearest_school = (
         min(all_schools, key=lambda s: haversine_km(l.lat, l.lng, s.lat, s.lng))
         if (l.lat and l.lng and all_schools)
         else None
     )
-    school = db.get(School, f.school_id or (user.school_id if user else None)) if (f.school_id or (user and user.school_id)) else (nearest_school or db.get(School, 1))
+    sid = f.school_id or (user.school_id if user else None)
+    school = schools_by_id.get(sid) if sid else (nearest_school or schools_by_id.get(1))
     m = match(l, f, school, stats)
     schools = sorted(
         ({"name": s.name, "km": haversine_km(l.lat, l.lng, s.lat, s.lng), "kind": "school"} for s in all_schools), key=lambda x: x["km"]
     )[:2]
     marks = sorted(({"name": p["name"], "km": haversine_km(l.lat, l.lng, p["lat"], p["lng"]), "kind": "place"} for p in LANDMARKS), key=lambda x: x["km"])[:2]
-    similar_q = (
-        db.query(Listing)
-        .filter(Listing.id != l.id, Listing.status == "active", Listing.risk_level != "high")
-        .filter(Listing.price.between(int(l.price * 0.65), int(l.price * 1.35)))
-        .limit(80)
-        .all()
-    )
+    is_pg = getattr(getattr(db.get_bind(), "dialect", None), "name", "") == "postgresql"
+    if is_pg:
+        snap_rows, _, _ = _get_pg_active_snapshot()
+        lo_p, hi_p = int(l.price * 0.65), int(l.price * 1.35)
+        similar_q = [c for c in snap_rows if c.id != l.id and c.risk_level != "high" and lo_p <= c.price <= hi_p][:80]
+    else:
+        similar_q = (
+            db.query(Listing)
+            .filter(Listing.id != l.id, Listing.status == "active", Listing.risk_level != "high")
+            .filter(Listing.price.between(int(l.price * 0.65), int(l.price * 1.35)))
+            .limit(80)
+            .all()
+        )
     top_similar = rank_similar_listings(l, similar_q)[:4]
     similar = [card(s, match(s, f, school, stats), stats) for s in top_similar]
     owner = db.get(User, l.owner_id) if l.owner_id else None
@@ -348,10 +396,46 @@ def listing_detail(listing_id: int, db: Session = Depends(get_db), user: User | 
     unique_sources = deduplicate_sources(l.sources)
     card_payload = card(l, m, stats)
     card_payload["source_count"] = max(1, len(unique_sources))
+
+    if l.contact_phone:
+        resolved_phone = l.contact_phone
+        resolved_has_zalo = bool(l.has_zalo)
+        resolved_zalo_status = l.zalo_status or ("probable" if resolved_has_zalo else "none")
+        resolved_zalo_url = l.zalo_url or (f"https://zalo.me/{resolved_phone}" if resolved_has_zalo else None)
+        resolved_name = l.contact_name or (owner.full_name if owner else None)
+    else:
+        fb = extract_contact_info(
+            l.description,
+            explicit_phone=(owner.phone if owner else None),
+            explicit_zalo_url=l.zalo_url,
+            explicit_name=l.contact_name or (owner.full_name if owner else None),
+        )
+        resolved_phone = fb["contact_phone"]
+        resolved_has_zalo = fb["has_zalo"]
+        resolved_zalo_status = fb["zalo_status"]
+        resolved_zalo_url = fb["zalo_url"]
+        resolved_name = fb["contact_name"]
+
+    has_phone = bool(resolved_phone)
+    is_guest = user is None
+    contact_locked = bool(is_guest and (has_phone or resolved_has_zalo))
+    enriched_summary = build_enriched_ai_summary(l, pa_info, nearby_list, risk_info, base_summary)
+    if is_guest:
+        enriched_summary = [redact_phones_for_guest(item) for item in enriched_summary]
+
     return {
         **card_payload,
-        "description": l.description,
-        "ai_summary": build_enriched_ai_summary(l, pa_info, nearby_list, risk_info, base_summary),
+        "has_phone": has_phone,
+        "has_zalo": resolved_has_zalo,
+        "zalo_status": resolved_zalo_status,
+        "contact_locked": contact_locked,
+        "phone_masked": mask_phone(resolved_phone) if resolved_phone else None,
+        "contact_phone": None if is_guest else resolved_phone,
+        "contact_phone_formatted": None if is_guest else format_phone(resolved_phone),
+        "contact_name": resolved_name,
+        "zalo_url": None if (is_guest or not resolved_has_zalo) else resolved_zalo_url,
+        "description": redact_phones_for_guest(l.description) if is_guest else l.description,
+        "ai_summary": enriched_summary,
         "ai_insights": build_ai_insights(l, pa_info, nearby_list, risk_info),
         "deposit_months": l.deposit_months,
         "electricity_price": l.electricity_price,
@@ -431,3 +515,16 @@ def market_estimate(body: EstimateIn, db: Session = Depends(get_db)):
     if body.district not in DISTRICTS:
         raise HTTPException(422, "Khu vực không hợp lệ")
     return estimate(db, body.district, body.area, body.amenities, body.room_type)
+
+
+@router.get("/media/{blob_id}")
+def get_media_blob(blob_id: int, db: Session = Depends(get_db)):
+    """Phục vụ ảnh phòng trọ đã lưu trong PostgreSQL (tránh link CDN FB/web hết hạn)."""
+    blob = db.get(ListingMediaBlob, blob_id)
+    if not blob:
+        raise HTTPException(404, "Không tìm thấy ảnh")
+    return Response(
+        content=blob.data,
+        media_type=blob.content_type or "image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )

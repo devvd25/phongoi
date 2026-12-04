@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../components/ui";
 import { AuthProvider } from "../../lib/auth";
 import { api } from "../../lib/api";
@@ -28,6 +28,11 @@ const source = {
   runs: [],
 };
 
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
 describe("AdminSources", () => {
   beforeEach(() => {
     vi.mocked(api).mockImplementation(async (path) => {
@@ -38,6 +43,9 @@ describe("AdminSources", () => {
       ];
       if (path === "/admin/source-profiles") {
         return [{ id: "chotot-da-nang", name: "Chợ Tốt Đà Nẵng", kind: "scrapy", start_url: "https://example.com", config: { item_selector: ".item", terms_checked: false } }];
+      }
+      if (path === "/admin/fb-cookie") {
+        return { connected: false, total_accounts: 0, live_count: 0, active_count: 0, c_user: null, cookie_count: 0, updated_at: null, path: "", accounts: [] };
       }
       return [];
     });
@@ -56,7 +64,7 @@ describe("AdminSources", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click((await screen.findAllByRole("button", { name: "Thêm nguồn" }))[0]);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Thêm Website" }))[0]);
 
     expect(await screen.findByRole("option", { name: "Chợ Tốt Đà Nẵng" })).toBeInTheDocument();
   });
@@ -68,9 +76,19 @@ describe("AdminSources", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.change(await screen.findByRole("searchbox", { name: "Tìm nguồn" }), { target: { value: "HelpRent" } });
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Tìm trang Website cho thuê" }), { target: { value: "HelpRent" } });
     expect(screen.getByRole("button", { name: /HelpRent Da Nang API/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Bộ tin mẫu/ })).not.toBeInTheDocument();
+  });
+
+  it("opens the source passed in the URL (linked from Pipeline runs)", async () => {
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={["/admin/nguon?tab=website&source=2"]}><AuthProvider><ToastProvider><AdminSources /></ToastProvider></AuthProvider></MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { level: 2, name: "HelpRent Da Nang API" })).toBeInTheDocument();
   });
 
   it("offers a legal approval workflow for external crawlers", async () => {
